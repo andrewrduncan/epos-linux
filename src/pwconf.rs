@@ -1,7 +1,11 @@
 //! Generates the PipeWire filter-chain drop-in that is the app's audio engine:
 //!
 //!   games (7.1) -> "GSP 670 Virtual 7.1" --HRTF + room reverb--> \
-//!   games (2.0) ----------------------------------------------> "GSP 670 Game (EQ)" --10-band EQ--> GSA 70 Game channel
+//!   games (2.0) ----------------------------------------------> GSA 70 Game  (EQ smart filter in front)
+//!
+//! The EQ is a WirePlumber *smart filter* on the real headset output (the same mechanism
+//! Valve uses for the Steam Deck speaker DSP): pick the headset, or "Default", and audio
+//! passes through the EQ automatically; the filter never shows up as a device of its own.
 //!
 //! EQ gains and the reverb mix are filter controls, changed live with `pw-cli set-param`;
 //! the file is rewritten with the current values so they survive a PipeWire restart.
@@ -113,11 +117,11 @@ pub fn generate(game_sink: &str, mic: Option<&str>, s: &Settings, p: &Paths) -> 
     );
     let _ = writeln!(
         o,
-        "      capture.props = {{\n        node.name = \"{EQ_NODE}\"\n        media.class = Audio/Sink\n        audio.channels = 2\n        audio.position = [ FL FR ]\n      }}"
+        "      capture.props = {{\n        node.name = \"{EQ_NODE}\"\n        media.class = Audio/Sink\n        audio.channels = 2\n        audio.position = [ FL FR ]\n        filter.smart = true\n        filter.smart.name = \"{EQ_NODE}\"\n        filter.smart.target = {{ node.name = \"{game_sink}\" }}\n      }}"
     );
     let _ = writeln!(
         o,
-        "      playback.props = {{\n        node.name = \"{EQ_NODE}.out\"\n        node.passive = true\n        audio.channels = 2\n        audio.position = [ FL FR ]\n        target.object = \"{game_sink}\"\n      }}\n    }}\n  }}"
+        "      playback.props = {{\n        node.name = \"{EQ_NODE}.out\"\n        node.passive = true\n        audio.channels = 2\n        audio.position = [ FL FR ]\n      }}\n    }}\n  }}"
     );
 
     // ---- Virtual 7.1: 8ch sink -> HeSuVi HRIR (16 convolvers) -> + room reverb -> EQ sink ----
@@ -190,7 +194,7 @@ pub fn generate(game_sink: &str, mic: Option<&str>, s: &Settings, p: &Paths) -> 
     );
     let _ = writeln!(
         o,
-        "      playback.props = {{\n        node.name = \"{SURROUND_NODE}.out\"\n        node.passive = true\n        audio.channels = 2\n        audio.position = [ FL FR ]\n        target.object = \"{EQ_NODE}\"\n      }}\n    }}\n  }}"
+        "      playback.props = {{\n        node.name = \"{SURROUND_NODE}.out\"\n        node.passive = true\n        audio.channels = 2\n        audio.position = [ FL FR ]\n        target.object = \"{game_sink}\"\n      }}\n    }}\n  }}"
     );
     if let Some(mic) = mic {
         mic_chain(&mut o, mic, game_sink, s);
@@ -306,7 +310,9 @@ mod tests {
         let c = generate("alsa_output.x.stereo-game", Some("alsa_input.x.mono-chat"), &s, &Paths { hrir: "/h.wav", room_l: "/l.wav", room_r: "/r.wav" });
         assert_eq!(c.matches('{').count(), c.matches('}').count());
         assert_eq!(c.matches('[').count(), c.matches(']').count());
-        assert!(c.contains("target.object = \"alsa_output.x.stereo-game\""));
+        assert!(c.contains("filter.smart.target = { node.name = \"alsa_output.x.stereo-game\" }"));
+        assert_eq!(c.matches("filter.smart = true").count(), 1);
+        assert!(!c.contains("target.object = \"epos_linux.eq\""));
         assert_eq!(c.matches("label = convolver").count(), 18);
         assert!(c.contains("input = \"mixL:In 8\""));
         assert!(c.contains("input = \"mixR:In 8\""));

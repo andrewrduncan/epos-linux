@@ -1265,8 +1265,8 @@ impl App {
             self.be.send(Cmd::InstallEngine(self.s.clone()));
         }
         if let Some(d) = &self.st.default_sink {
-            let routed = if d == crate::pwconf::EQ_NODE {
-                "SYSTEM OUTPUT: GSP 670 GAME (EQ)".to_string()
+            let routed = if d.contains("GSA_70") || d.contains("GSP_670") {
+                "SYSTEM OUTPUT: HEADSET (EQ ON)".to_string()
             } else if d == crate::pwconf::SURROUND_NODE {
                 "SYSTEM OUTPUT: GSP 670 VIRTUAL 7.1".to_string()
             } else {

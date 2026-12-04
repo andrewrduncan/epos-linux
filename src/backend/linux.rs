@@ -329,7 +329,8 @@ impl Linux {
         }
     }
 
-    fn write_conf(&self, s: &Settings) -> Result<(), String> {
+    /// Writes the engine config; returns true if its content changed.
+    fn write_conf(&self, s: &Settings) -> Result<bool, String> {
         let game = self.game_sink.as_deref().ok_or("the headset's Game output isn't present — is the dongle plugged in?")?;
         let (h, l, r) = (hrir_path(), data_dir().join("room_l.wav"), data_dir().join("room_r.wav"));
         let text = pwconf::generate(
@@ -340,7 +341,11 @@ impl Linux {
         );
         let p = pw_conf_path();
         std::fs::create_dir_all(p.parent().unwrap()).map_err(|e| e.to_string())?;
-        std::fs::write(&p, text).map_err(|e| format!("writing {}: {e}", p.display()))
+        if std::fs::read_to_string(&p).ok().as_deref() == Some(text.as_str()) {
+            return Ok(false);
+        }
+        std::fs::write(&p, text).map_err(|e| format!("writing {}: {e}", p.display()))?;
+        Ok(true)
     }
 
     fn ensure_hrir(&self, st: &Shared) -> Result<(), String> {
@@ -380,10 +385,21 @@ impl Linux {
         std::fs::create_dir_all(data_dir()).map_err(|e| e.to_string())?;
         std::fs::write(data_dir().join("room_l.wav"), sounds::room_ir(0xA5A5_1234)).map_err(|e| e.to_string())?;
         std::fs::write(data_dir().join("room_r.wav"), sounds::room_ir(0x5A5A_4321)).map_err(|e| e.to_string())?;
+        // Live values (EQ gains, reverb, mic) are set without a restart; only a different
+        // graph (filters, targets, node names) needs PipeWire restarted.
+        let strip = |t: &str| t.lines().filter(|l| !l.contains("\"Gain") && !l.contains("gain (dB)")).map(str::to_owned).collect::<Vec<_>>();
+        let before = std::fs::read_to_string(pw_conf_path()).ok();
         self.write_conf(s)?;
+        let after = std::fs::read_to_string(pw_conf_path()).ok();
+        let shape_changed = before.as_deref().map(strip) != after.as_deref().map(strip);
         let wp = wp_conf_path();
+        let wp_changed = std::fs::read_to_string(&wp).ok().as_deref() != Some(pwconf::WIREPLUMBER_NOSUSPEND);
         std::fs::create_dir_all(wp.parent().unwrap()).map_err(|e| e.to_string())?;
         std::fs::write(&wp, pwconf::WIREPLUMBER_NOSUSPEND).map_err(|e| e.to_string())?;
+        if !shape_changed && !wp_changed && self.eq_id.is_some() && self.surround_id.is_some() {
+            self.exec_inner(Cmd::ApplyAll(s.clone()), st);
+            return Ok(());
+        }
         busy(st, Some("Restarting PipeWire (audio drops for a second)…"));
         run("systemctl", &["--user", "restart", "pipewire.service", "pipewire-pulse.service", "wireplumber.service"])?;
         let end = Instant::now() + Duration::from_secs(15);
@@ -397,7 +413,8 @@ impl Linux {
                 return Err("PipeWire restarted but the GSP sinks didn't appear — check `journalctl --user -u pipewire`".into());
             }
         }
-        self.route_to(if s.surround { SURROUND_NODE } else { EQ_NODE }, st);
+        let target = if s.surround { SURROUND_NODE.to_string() } else { self.game_sink.clone().unwrap_or_default() };
+        self.route_to(&target, st);
         if self.mic_id.is_some() {
             let _ = run("pactl", &["set-default-source", MIC_NODE]);
         }
@@ -418,8 +435,6 @@ impl Linux {
     fn start_preview(&mut self, clip: sounds::Clip, surround: bool, st: &Shared) {
         let target = if surround && self.surround_id.is_some() {
             SURROUND_NODE.to_string()
-        } else if self.eq_id.is_some() {
-            EQ_NODE.to_string()
         } else if let Some(g) = &self.game_sink {
             g.clone()
         } else {
@@ -479,7 +494,7 @@ impl Linux {
         if self.mic_id.is_some() {
             mic = MIC_NODE.to_string(); // hear the processed voice (boost + noise reduction)
         }
-        let out = if self.eq_id.is_some() { EQ_NODE.to_string() } else { self.game_sink.clone().unwrap_or_default() };
+        let out = self.game_sink.clone().unwrap_or_default();
         let st = st.clone();
         std::thread::spawn(move || {
             let file = runtime_dir().join("epos-linux-mic.wav");
@@ -634,9 +649,9 @@ impl Linux {
             Cmd::Eq(g) => self.set_params(self.eq_id, &pwconf::eq_params(&g), st),
             Cmd::Reverb(r) => self.set_params(self.surround_id, &pwconf::reverb_params(r), st),
             Cmd::Surround(on) => {
-                let (node, present) = if on { (SURROUND_NODE, self.surround_id.is_some()) } else { (EQ_NODE, self.eq_id.is_some()) };
-                if present {
-                    self.route_to(node, st);
+                let target = if on { self.surround_id.map(|_| SURROUND_NODE.to_string()) } else { self.game_sink.clone() };
+                if let Some(node) = target {
+                    self.route_to(&node, st);
                     toast(st, if on { "Virtual 7.1 on — set games to 7.1 output and relaunch them" } else { "Stereo (2.0)" });
                 } else {
                     toast(st, "Set up the audio engine first (Settings tab)");
@@ -668,7 +683,7 @@ impl Linux {
             }
             Cmd::InstallEngine(s) => {
                 match self.install_engine(&s, st) {
-                    Ok(()) => toast(st, "Audio engine ready — pick \"GSP 670 Game (EQ)\" as Steam's output"),
+                    Ok(()) => toast(st, "Audio engine ready — set Steam's output to Default (Auto)"),
                     Err(e) => toast(st, e),
                 }
                 busy(st, None);
