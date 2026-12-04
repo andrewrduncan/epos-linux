@@ -1,11 +1,11 @@
 {
-  "name": "GSP Control",
-  "author": "GSP Control contributors",
+  "name": "EPOS Linux",
+  "author": "EPOS Linux contributors",
   "flags": [],
   "api_version": 1,
   "publish": {
     "tags": ["audio", "headset", "equalizer"],
-    "description": "Quick Access controls for GSP Control: EQ presets and bands, virtual 7.1, reverb, sidetone, noise reduction and voice boost for the EPOS / Sennheiser GSP 670.",
+    "description": "Quick Access controls for EPOS Linux: EQ presets and bands, virtual 7.1, reverb, sidetone, noise reduction and voice boost for the EPOS / Sennheiser GSP 670.",
     "image": ""
   }
 }

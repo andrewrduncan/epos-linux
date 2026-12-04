@@ -23,7 +23,7 @@ impl Clip {
             Clip::Voice => "VOICE",
         }
     }
-    /// Your own clip, if present, in ~/.local/share/gsp-control/previews/ named
+    /// Your own clip, if present, in ~/.local/share/epos-linux/previews/ named
     /// music / game / voice with a .flac .wav .mp3 .ogg or .opus extension. Never bundled.
     pub fn user_file(self) -> Option<std::path::PathBuf> {
         let stem = match self {
@@ -68,7 +68,7 @@ pub enum Source {
 }
 
 pub fn user_dir() -> Option<std::path::PathBuf> {
-    Some(dirs::data_dir()?.join("gsp-control/previews"))
+    Some(dirs::data_dir()?.join("epos-linux/previews"))
 }
 
 /// Channel count from a WAV header.

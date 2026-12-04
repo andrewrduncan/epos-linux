@@ -1,7 +1,7 @@
-"""GSP Control Decky backend: a thin bridge to the gsp-control binary.
+"""EPOS Linux Decky backend: a thin bridge to the epos-linux binary.
 
-All audio work (PipeWire EQ / 7.1 / mic chain) lives in gsp-control; this only calls
-`gsp-control --state` and `gsp-control --set <json>` as the logged-in user.
+All audio work (PipeWire EQ / 7.1 / mic chain) lives in epos-linux; this only calls
+`epos-linux --state` and `epos-linux --set <json>` as the logged-in user.
 """
 import asyncio
 import json
@@ -10,7 +10,7 @@ import pwd
 
 import decky
 
-BIN = os.path.join(decky.DECKY_USER_HOME, ".local", "bin", "gsp-control")
+BIN = os.path.join(decky.DECKY_USER_HOME, ".local", "bin", "epos-linux")
 
 
 def _user():
@@ -43,11 +43,11 @@ def _demote():
 class Plugin:
     async def _main(self):
         self.lock = asyncio.Lock()
-        decky.logger.info(f"GSP Control overlay ready (binary: {BIN})")
+        decky.logger.info(f"EPOS Linux overlay ready (binary: {BIN})")
 
     async def _run(self, *args):
         if not os.path.exists(BIN):
-            raise RuntimeError(f"gsp-control not installed at {BIN}")
+            raise RuntimeError(f"epos-linux not installed at {BIN}")
         async with self.lock:
             p = await asyncio.create_subprocess_exec(
                 BIN, *args,
@@ -59,8 +59,8 @@ class Plugin:
             out, err = await p.communicate()
         if p.returncode != 0:
             msg = err.decode(errors="replace").strip()
-            decky.logger.error(f"gsp-control {args[0]} failed: {msg}")
-            raise RuntimeError(msg or "gsp-control failed")
+            decky.logger.error(f"epos-linux {args[0]} failed: {msg}")
+            raise RuntimeError(msg or "epos-linux failed")
         return json.loads(out)
 
     async def get_state(self):

@@ -171,7 +171,7 @@ fn worker(rx: Receiver<Cmd>, st: Shared, repaint: impl Fn()) {
     }
 }
 
-/// `gsp-control --agent`: background service. Re-applies the headset settings
+/// `epos-linux --agent`: background service. Re-applies the headset settings
 /// whenever the dongle appears or the headset reconnects to it.
 pub fn run_agent() {
     #[cfg(target_os = "linux")]
@@ -217,7 +217,7 @@ fn state_json(s: &crate::config::Settings, st: &Status) -> serde_json::Value {
     })
 }
 
-/// `gsp-control --state`: settings + status as JSON (used by the Decky overlay).
+/// `epos-linux --state`: settings + status as JSON (used by the Decky overlay).
 pub fn cli_state() {
     let st: Shared = Arc::default();
     platform().refresh(&st);
@@ -225,7 +225,7 @@ pub fn cli_state() {
     println!("{}", state_json(&s, &st.lock().unwrap()));
 }
 
-/// `gsp-control --set '{"preset":"GAME"}'`: change settings, apply live, save, print state.
+/// `epos-linux --set '{"preset":"GAME"}'`: change settings, apply live, save, print state.
 /// Keys: preset, band [i, dB], eq [10], surround, reverb, sidetone, noise_reduction,
 /// voice_boost, game_volume.
 pub fn cli_set(patch: &str) -> Result<(), String> {
@@ -306,7 +306,7 @@ pub fn cli_set(patch: &str) -> Result<(), String> {
     Ok(())
 }
 
-/// `gsp-control --apply`: push the saved settings once and exit.
+/// `epos-linux --apply`: push the saved settings once and exit.
 pub fn apply_once() {
     let st: Shared = Arc::default();
     let mut p = platform();

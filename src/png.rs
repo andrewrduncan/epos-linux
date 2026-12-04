@@ -1,5 +1,5 @@
 //! Minimal PNG writer (uncompressed deflate) for the dev screenshot option
-//! `GSP_SCREENSHOT=out.png [GSP_TAB=audio|mic|settings] gsp-control`.
+//! `GSP_SCREENSHOT=out.png [GSP_TAB=audio|mic|settings] epos-linux`.
 
 fn crc32(data: &[u8]) -> u32 {
     let mut c = 0xFFFF_FFFFu32;

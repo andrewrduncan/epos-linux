@@ -1,4 +1,4 @@
-GSP Control: your own sound-test clips
+EPOS Linux: your own sound-test clips
 ======================================
 
 Put audio files in this folder to use them in the SOUND TEST row of the Audio tab

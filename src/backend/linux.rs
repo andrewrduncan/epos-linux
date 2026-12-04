@@ -14,22 +14,38 @@ const GOOD_PROFILE: &str = "output:stereo-game+input:mono-chat";
 const HESUVI_URL: &str = "https://sourceforge.net/projects/hesuvi/files/HeSuVi_2.0.0.1.exe/download";
 const HESUVI_SHA256: &str = "a31774714d8f7a87ae4fd5bdbaa4bfa294a808296bdcc9e9935da4b427a601ba";
 const GSX_SHA256: &str = "7285b3914f3e6e946b33660e782e5edf6a760d45fc89e03c6f72789b109e3ba4";
-const AGENT_UNIT: &str = "gsp-control-agent.service";
+const AGENT_UNIT: &str = "epos-linux-agent.service";
+/// Files and units from when the project was called "GSP Control".
+const LEGACY_UNIT: &str = "gsp-control-agent.service";
+const LEGACY_FILES: [&str; 3] = [
+    ".config/pipewire/pipewire.conf.d/60-gsp-control.conf",
+    ".config/wireplumber/wireplumber.conf.d/52-gsp-control-nosuspend.conf",
+    ".config/systemd/user/gsp-control-agent.service",
+];
+
+fn remove_legacy() {
+    if home().join(LEGACY_FILES[2]).exists() {
+        let _ = run("systemctl", &["--user", "disable", "--now", LEGACY_UNIT]);
+    }
+    for f in LEGACY_FILES {
+        let _ = std::fs::remove_file(home().join(f));
+    }
+}
 
 fn home() -> PathBuf {
     dirs::home_dir().unwrap_or_else(|| PathBuf::from("/tmp"))
 }
 fn data_dir() -> PathBuf {
-    dirs::data_dir().unwrap_or_else(|| home().join(".local/share")).join("gsp-control")
+    dirs::data_dir().unwrap_or_else(|| home().join(".local/share")).join("epos-linux")
 }
 fn runtime_dir() -> PathBuf {
     dirs::runtime_dir().unwrap_or_else(std::env::temp_dir)
 }
 fn pw_conf_path() -> PathBuf {
-    home().join(".config/pipewire/pipewire.conf.d/60-gsp-control.conf")
+    home().join(".config/pipewire/pipewire.conf.d/60-epos-linux.conf")
 }
 fn wp_conf_path() -> PathBuf {
-    home().join(".config/wireplumber/wireplumber.conf.d/52-gsp-control-nosuspend.conf")
+    home().join(".config/wireplumber/wireplumber.conf.d/52-epos-linux-nosuspend.conf")
 }
 fn unit_path() -> PathBuf {
     home().join(".config/systemd/user").join(AGENT_UNIT)
@@ -141,7 +157,7 @@ impl Linux {
         for input in pactl_list("sink-inputs") {
             let props = &input["properties"];
             let node = props["node.name"].as_str().unwrap_or("");
-            if node.starts_with("gsp_control.") || props["node.passive"].as_str() == Some("true") {
+            if node.starts_with("epos_linux.") || props["node.passive"].as_str() == Some("true") {
                 continue; // our own filter outputs
             }
             if let (Some(idx), Some(sink)) = (input["index"].as_u64(), input["sink"].as_u64())
@@ -172,7 +188,7 @@ impl Linux {
             return Ok(());
         }
         busy(st, Some("Downloading the GSX surround filter (HeSuVi, 27 MB)…"));
-        let tmp = runtime_dir().join("gsp-control-hesuvi");
+        let tmp = runtime_dir().join("epos-linux-hesuvi");
         let _ = std::fs::remove_dir_all(&tmp);
         std::fs::create_dir_all(&tmp).map_err(|e| e.to_string())?;
         let exe = tmp.join("hesuvi.exe");
@@ -197,6 +213,7 @@ impl Linux {
         if self.game_sink.is_none() {
             return Err("Plug in the GSA 70 dongle first".into());
         }
+        remove_legacy();
         self.ensure_hrir(st)?;
         busy(st, Some("Writing the audio engine config…"));
         std::fs::create_dir_all(data_dir()).map_err(|e| e.to_string())?;
@@ -238,7 +255,7 @@ impl Linux {
             return;
         };
         let (ch, bytes) = if surround { sounds::surround_test() } else { sounds::stereo_test() };
-        let file = runtime_dir().join("gsp-control-test.wav");
+        let file = runtime_dir().join("epos-linux-test.wav");
         if let Err(e) = std::fs::write(&file, bytes) {
             toast(st, e.to_string());
             return;
@@ -280,7 +297,7 @@ impl Linux {
         };
         let (file, map) = match clip.source(surround) {
             None => {
-                toast(st, format!("No {} file in ~/.local/share/gsp-control/previews", clip.label().to_lowercase()));
+                toast(st, format!("No {} file in ~/.local/share/epos-linux/previews", clip.label().to_lowercase()));
                 return;
             }
             Some(sounds::Source::File(path, map)) => (path, map),
@@ -334,7 +351,7 @@ impl Linux {
         let out = if self.eq_id.is_some() { EQ_NODE.to_string() } else { self.game_sink.clone().unwrap_or_default() };
         let st = st.clone();
         std::thread::spawn(move || {
-            let file = runtime_dir().join("gsp-control-mic.wav");
+            let file = runtime_dir().join("epos-linux-mic.wav");
             busy(&st, Some("Recording… speak now"));
             let rec = Command::new("pw-record").args(["--target", &mic]).arg(&file).stdin(Stdio::null()).spawn();
             if let Ok(mut child) = rec {
@@ -351,10 +368,11 @@ impl Linux {
     }
 
     fn set_autostart(&self, on: bool, st: &Shared) {
+        remove_legacy();
         if on {
-            let exe = std::env::current_exe().map(|p| p.display().to_string()).unwrap_or_else(|_| "gsp-control".into());
+            let exe = std::env::current_exe().map(|p| p.display().to_string()).unwrap_or_else(|_| "epos-linux".into());
             let unit = format!(
-                "[Unit]\nDescription=GSP Control agent (re-applies GSP 670 headset settings on reconnect)\nAfter=pipewire.service\n\n[Service]\nExecStart={exe} --agent\nRestart=on-failure\nRestartSec=5\n\n[Install]\nWantedBy=default.target\n"
+                "[Unit]\nDescription=EPOS Linux agent (re-applies GSP 670 headset settings on reconnect)\nAfter=pipewire.service\n\n[Service]\nExecStart={exe} --agent\nRestart=on-failure\nRestartSec=5\n\n[Install]\nWantedBy=default.target\n"
             );
             let p = unit_path();
             if let Err(e) = std::fs::create_dir_all(p.parent().unwrap()).and_then(|_| std::fs::write(&p, unit)) {
@@ -576,7 +594,7 @@ fn apply_headset(dev: &mut hid::Device, s: &Settings) {
 }
 
 pub fn agent() {
-    eprintln!("gsp-control agent started");
+    eprintln!("epos-linux agent started");
     loop {
         let Some(path) = hid::find() else {
             std::thread::sleep(Duration::from_secs(3));

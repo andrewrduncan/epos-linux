@@ -1002,6 +1002,19 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "d0ae6efb3ef44405ea764cb736c6886414b9b9dc4cc0ffb6fb0fb68dbc42da64"
 
 [[package]]
+name = "epos-linux"
+version = "0.1.0"
+dependencies = [
+ "dirs",
+ "eframe",
+ "egui",
+ "gilrs",
+ "libc",
+ "serde",
+ "serde_json",
+]
+
+[[package]]
 name = "equivalent"
 version = "1.0.3"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -1428,19 +1441,6 @@ dependencies = [
  "presser",
  "thiserror 2.0.21",
  "windows",
-]
-
-[[package]]
-name = "gsp-control"
-version = "0.1.0"
-dependencies = [
- "dirs",
- "eframe",
- "egui",
- "gilrs",
- "libc",
- "serde",
- "serde_json",
 ]
 
 [[package]]

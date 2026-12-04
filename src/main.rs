@@ -1,15 +1,15 @@
-//! GSP Control: EQ, virtual 7.1, sidetone and noise reduction for the
+//! EPOS Linux: EQ, virtual 7.1, sidetone and noise reduction for the
 //! EPOS / Sennheiser GSP 670 + GSA 70 on Linux (UI also builds on macOS with a
 //! simulated headset).
 //!
-//!   gsp-control               open the app
-//!   gsp-control --fullscreen  open fullscreen (automatic under Steam Gaming Mode)
-//!   gsp-control --agent       background agent (re-applies headset settings on reconnect)
-//!   gsp-control --apply       push the saved settings once and exit
-//!   gsp-control --status      print what the backend sees
-//!   gsp-control --state       settings + status as JSON (for the Decky overlay)
-//!   gsp-control --set JSON    change settings live, e.g. '{"preset":"GAME"}' or '{"band":[7,3.5]}'
-//!   gsp-control --install-engine  set up the PipeWire EQ / 7.1 engine (restarts PipeWire)
+//!   epos-linux               open the app
+//!   epos-linux --fullscreen  open fullscreen (automatic under Steam Gaming Mode)
+//!   epos-linux --agent       background agent (re-applies headset settings on reconnect)
+//!   epos-linux --apply       push the saved settings once and exit
+//!   epos-linux --status      print what the backend sees
+//!   epos-linux --state       settings + status as JSON (for the Decky overlay)
+//!   epos-linux --set JSON    change settings live, e.g. '{"preset":"GAME"}' or '{"band":[7,3.5]}'
+//!   epos-linux --install-engine  set up the PipeWire EQ / 7.1 engine (restarts PipeWire)
 
 mod backend;
 mod config;
@@ -23,6 +23,7 @@ mod sounds;
 mod ui;
 
 fn main() -> eframe::Result {
+    config::migrate_legacy();
     let args: Vec<String> = std::env::args().skip(1).collect();
     let has = |f: &str| args.iter().any(|a| a == f);
     if has("--agent") {
@@ -56,13 +57,13 @@ fn main() -> eframe::Result {
     let fullscreen = has("--fullscreen") || std::env::var_os("GAMESCOPE_WAYLAND_DISPLAY").is_some() || std::env::var_os("SteamGamepadUI").is_some();
     let opts = eframe::NativeOptions {
         viewport: egui::ViewportBuilder::default()
-            .with_title("GSP Control")
-            .with_app_id("gsp-control")
+            .with_title("EPOS Linux")
+            .with_app_id("epos-linux")
             .with_inner_size([1280.0, 760.0])
             .with_min_inner_size([900.0, 560.0])
             .with_decorations(false)
             .with_fullscreen(fullscreen),
         ..Default::default()
     };
-    eframe::run_native("GSP Control", opts, Box::new(|cc| Ok(Box::new(ui::App::new(cc)))))
+    eframe::run_native("EPOS Linux", opts, Box::new(|cc| Ok(Box::new(ui::App::new(cc)))))
 }

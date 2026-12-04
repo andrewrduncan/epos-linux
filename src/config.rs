@@ -1,4 +1,4 @@
-//! Saved user settings (~/.config/gsp-control/settings.json on Linux).
+//! Saved user settings (~/.config/epos-linux/settings.json on Linux).
 
 use serde::{Deserialize, Serialize};
 use std::path::PathBuf;
@@ -53,8 +53,18 @@ impl Default for Settings {
     }
 }
 
+/// The project was first called "GSP Control"; move its folders to the new name once.
+pub fn migrate_legacy() {
+    for base in [dirs::config_dir(), dirs::data_dir()].into_iter().flatten() {
+        let (old, new) = (base.join("gsp-control"), base.join("epos-linux"));
+        if old.is_dir() && !new.exists() {
+            let _ = std::fs::rename(&old, &new);
+        }
+    }
+}
+
 pub fn dir() -> PathBuf {
-    dirs::config_dir().unwrap_or_else(|| PathBuf::from(".")).join("gsp-control")
+    dirs::config_dir().unwrap_or_else(|| PathBuf::from(".")).join("epos-linux")
 }
 
 pub fn path() -> PathBuf {

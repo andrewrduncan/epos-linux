@@ -147,7 +147,7 @@ impl App {
         }
     }
 
-    /// Pick up changes the Decky overlay (gsp-control --set) wrote while we're open.
+    /// Pick up changes the Decky overlay (epos-linux --set) wrote while we're open.
     fn reload_external(&mut self) {
         if self.dirty_at.is_some() || self.settings_check.elapsed() < Duration::from_millis(800) {
             return;
@@ -879,9 +879,9 @@ impl App {
     fn top_bar(&mut self, ui: &Ui, p: &Painter, top: Rect, sc: f32) {
         let y = top.center().y;
         // Wordmark + device.
-        let wm = text(p, pos2(top.left() + 38.0 * sc, y), "GSP", 34.0 * sc, TEXT, Align2::LEFT_CENTER);
-        text(p, pos2(wm.right() + 6.0 * sc, y + 4.0 * sc), "CONTROL", 11.0 * sc, DIM, Align2::LEFT_CENTER);
-        let dev_x = wm.right() + 90.0 * sc;
+        let wm = text(p, pos2(top.left() + 38.0 * sc, y - 4.0 * sc), "epos-linux", 28.0 * sc, TEXT, Align2::LEFT_CENTER);
+        text(p, pos2(top.left() + 40.0 * sc, y + 18.0 * sc), "UNOFFICIAL", 10.0 * sc, DIM, Align2::LEFT_CENTER);
+        let dev_x = wm.right() + 60.0 * sc;
         text(p, pos2(dev_x, y - 8.0 * sc), "EPOS GSP 670", 15.0 * sc, TEXT, Align2::LEFT_CENTER);
         let (dot, status) = match (self.st.hid, self.st.game_sink) {
             (_, _) if self.st.mock => (ACCENT, "SIMULATED HEADSET (DEV BUILD)".to_string()),
@@ -1364,12 +1364,13 @@ impl App {
                         ui.label(egui::RichText::new("The headset's wheel sets its own volume on top of this.").size(11.0 * sc).color(FAINT));
                     }
                     Popup::About => {
-                        ui.label(egui::RichText::new("GSP CONTROL").size(20.0 * sc).color(TEXT));
+                        ui.label(egui::RichText::new("EPOS-LINUX").size(20.0 * sc).color(TEXT));
                         ui.label(egui::RichText::new(format!("v{}", env!("CARGO_PKG_VERSION"))).size(12.0 * sc).color(DIM));
                         ui.add_space(8.0 * sc);
                         for l in [
-                            "Unofficial control app for the EPOS / Sennheiser GSP 670",
-                            "and GSA 70 on Linux. Not affiliated with EPOS or Sennheiser.",
+                            "Unofficial Linux control app for EPOS / Sennheiser headsets",
+                            "(GSP 670 + GSA 70). Not affiliated with or endorsed by EPOS",
+                            "or Sennheiser; product names identify compatible hardware.",
                             "",
                             "Headset protocol: gsp670-linux (MIT)",
                             "Surround filter: HeSuVi GSX HRIR",

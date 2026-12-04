@@ -1,7 +1,7 @@
 {
-  "name": "gsp-control-decky",
+  "name": "epos-linux-decky",
   "version": "0.1.0",
-  "description": "Quick Access overlay for GSP Control (EPOS GSP 670 EQ, virtual 7.1, mic)",
+  "description": "Quick Access overlay for EPOS Linux (EPOS GSP 670 EQ, virtual 7.1, mic)",
   "type": "module",
   "scripts": {
     "build": "rollup -c",

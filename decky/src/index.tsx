@@ -54,7 +54,7 @@ function useSender(onState: (s: State) => void) {
         if (!pending.current) onState(s);
       }
     } catch (e) {
-      toaster.toast({ title: "GSP Control", body: String(e) });
+      toaster.toast({ title: "EPOS Linux", body: String(e) });
     } finally {
       busy.current = false;
     }
@@ -74,7 +74,7 @@ function Content() {
     return (
       <PanelSection>
         <PanelSectionRow>
-          <Field label="GSP Control unavailable" description={err} />
+          <Field label="EPOS Linux unavailable" description={err} />
         </PanelSectionRow>
       </PanelSection>
     );
@@ -102,7 +102,7 @@ function Content() {
             description={
               st.status.engine_running
                 ? "EQ and virtual 7.1 active"
-                : "Open the GSP Control app once to set up the audio engine"
+                : "Open the EPOS Linux app once to set up the audio engine"
             }
           />
         </PanelSectionRow>
@@ -247,8 +247,8 @@ function Content() {
 }
 
 export default definePlugin(() => ({
-  name: "GSP Control",
-  titleView: <div className={staticClasses.Title}>GSP Control</div>,
+  name: "EPOS Linux",
+  titleView: <div className={staticClasses.Title}>EPOS Linux</div>,
   content: <Content />,
   icon: <FaHeadphones />,
 }));

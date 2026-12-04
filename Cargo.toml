@@ -1,5 +1,5 @@
 [package]
-name = "gsp-control"
+name = "epos-linux"
 version = "0.1.0"
 edition = "2024"
 description = "Control app for the EPOS / Sennheiser GSP 670 headset and GSA 70 dongle on Linux: EQ, virtual 7.1, sidetone, noise reduction"
