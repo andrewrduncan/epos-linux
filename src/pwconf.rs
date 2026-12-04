@@ -341,6 +341,20 @@ monitor.alsa.rules = [
       }
     }
   }
+  {
+    # The mic follows the output's clock; with the default USB buffers its 16 kHz capture
+    # overruns now and then (snd_pcm_mmap_commit: Broken pipe = a glitch in your voice).
+    matches = [
+      { node.name = "~alsa_input.*GSA_70.*" }
+      { node.name = "~alsa_input.*GSP_?670.*" }
+    ]
+    actions = {
+      update-props = {
+        api.alsa.period-size = 1024
+        api.alsa.headroom = 1024
+      }
+    }
+  }
 ]
 "#;
 
