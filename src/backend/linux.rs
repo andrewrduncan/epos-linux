@@ -1,0 +1,623 @@
+//! Real backend: PipeWire via pactl / pw-cli / pw-play, headset via hidraw.
+
+use super::{Cmd, Hid, Platform, Shared, busy, toast};
+use crate::config::{self, Settings};
+use crate::hid;
+use crate::pwconf::{self, EQ_NODE, MIC_NODE, SIDETONE_NODE, SURROUND_NODE};
+use crate::sounds;
+use serde_json::Value;
+use std::path::PathBuf;
+use std::process::{Command, Stdio};
+use std::time::{Duration, Instant};
+
+const GOOD_PROFILE: &str = "output:stereo-game+input:mono-chat";
+const HESUVI_URL: &str = "https://sourceforge.net/projects/hesuvi/files/HeSuVi_2.0.0.1.exe/download";
+const HESUVI_SHA256: &str = "a31774714d8f7a87ae4fd5bdbaa4bfa294a808296bdcc9e9935da4b427a601ba";
+const GSX_SHA256: &str = "7285b3914f3e6e946b33660e782e5edf6a760d45fc89e03c6f72789b109e3ba4";
+const AGENT_UNIT: &str = "gsp-control-agent.service";
+
+fn home() -> PathBuf {
+    dirs::home_dir().unwrap_or_else(|| PathBuf::from("/tmp"))
+}
+fn data_dir() -> PathBuf {
+    dirs::data_dir().unwrap_or_else(|| home().join(".local/share")).join("gsp-control")
+}
+fn runtime_dir() -> PathBuf {
+    dirs::runtime_dir().unwrap_or_else(std::env::temp_dir)
+}
+fn pw_conf_path() -> PathBuf {
+    home().join(".config/pipewire/pipewire.conf.d/60-gsp-control.conf")
+}
+fn wp_conf_path() -> PathBuf {
+    home().join(".config/wireplumber/wireplumber.conf.d/52-gsp-control-nosuspend.conf")
+}
+fn unit_path() -> PathBuf {
+    home().join(".config/systemd/user").join(AGENT_UNIT)
+}
+fn hrir_path() -> PathBuf {
+    data_dir().join("hrir_gsx.wav")
+}
+
+fn run(prog: &str, args: &[&str]) -> Result<String, String> {
+    let out = Command::new(prog)
+        .args(args)
+        .stdin(Stdio::null())
+        .output()
+        .map_err(|e| format!("{prog}: {e}"))?;
+    if out.status.success() {
+        Ok(String::from_utf8_lossy(&out.stdout).trim().to_string())
+    } else {
+        let err = String::from_utf8_lossy(&out.stderr);
+        Err(format!("{prog} failed: {}", err.lines().last().unwrap_or("").trim()))
+    }
+}
+
+fn pactl_list(what: &str) -> Vec<Value> {
+    run("pactl", &["-f", "json", "list", what])
+        .ok()
+        .and_then(|s| serde_json::from_str::<Vec<Value>>(&s).ok())
+        .unwrap_or_default()
+}
+
+fn name(v: &Value) -> &str {
+    v["name"].as_str().unwrap_or("")
+}
+
+fn volume(v: &Value) -> Option<f32> {
+    let vol = v["volume"].as_object()?;
+    let first = vol.values().next()?;
+    Some(first["value"].as_f64()? as f32 / 65536.0)
+}
+
+fn sha256(path: &std::path::Path) -> Option<String> {
+    run("sha256sum", &[path.to_str()?]).ok()?.split_whitespace().next().map(String::from)
+}
+
+#[derive(Default)]
+pub struct Linux {
+    dev: Option<hid::Device>,
+    game_sink: Option<String>,
+    mic: Option<String>,
+    card: Option<String>,
+    eq_id: Option<u32>,
+    surround_id: Option<u32>,
+    mic_id: Option<u32>,
+    mic_ctl_id: Option<u32>,
+    sidetone_id: Option<u32>,
+    mic_live: Option<std::process::Child>,
+    preview: Option<(sounds::Clip, std::sync::Arc<std::sync::atomic::AtomicBool>, std::sync::Arc<std::sync::Mutex<Option<std::process::Child>>>)>,
+}
+
+impl Drop for Linux {
+    fn drop(&mut self) {
+        self.stop_preview();
+        if let Some(mut c) = self.mic_live.take() {
+            let _ = c.kill();
+            let _ = c.wait();
+        }
+    }
+}
+
+impl Linux {
+    pub fn new() -> Self {
+        Self::default()
+    }
+
+    fn hid_set(&mut self, op: u8, v: u8, what: &str, st: &Shared) {
+        let Some(d) = self.dev.as_mut() else {
+            toast(st, format!("{what}: headset dongle not connected"));
+            return;
+        };
+        if let Err(e) = d.secom(op, Some(v)) {
+            toast(st, format!("{what}: {e}"));
+            if e.starts_with("device lost") {
+                self.dev = None;
+            }
+        }
+    }
+
+    fn set_params(&self, id: Option<u32>, params: &[(String, f32)], st: &Shared) {
+        let Some(id) = id else { return };
+        if let Err(e) = run("pw-cli", &["set-param", &id.to_string(), "Props", &pwconf::props_json(params)]) {
+            toast(st, e);
+        }
+    }
+
+    /// Send everything playing on the headset (directly or through our chain) to `target`.
+    fn route_to(&self, target: &str, st: &Shared) {
+        if let Err(e) = run("pactl", &["set-default-sink", target]) {
+            toast(st, e);
+            return;
+        }
+        let sinks = pactl_list("sinks");
+        let ours: Vec<u64> = sinks
+            .iter()
+            .filter(|s| {
+                let n = name(s);
+                n == EQ_NODE || n == SURROUND_NODE || Some(n) == self.game_sink.as_deref()
+            })
+            .filter_map(|s| s["index"].as_u64())
+            .collect();
+        for input in pactl_list("sink-inputs") {
+            let props = &input["properties"];
+            let node = props["node.name"].as_str().unwrap_or("");
+            if node.starts_with("gsp_control.") || props["node.passive"].as_str() == Some("true") {
+                continue; // our own filter outputs
+            }
+            if let (Some(idx), Some(sink)) = (input["index"].as_u64(), input["sink"].as_u64())
+                && ours.contains(&sink)
+            {
+                let _ = run("pactl", &["move-sink-input", &idx.to_string(), target]);
+            }
+        }
+    }
+
+    fn write_conf(&self, s: &Settings) -> Result<(), String> {
+        let game = self.game_sink.as_deref().ok_or("the headset's Game output isn't present — is the dongle plugged in?")?;
+        let (h, l, r) = (hrir_path(), data_dir().join("room_l.wav"), data_dir().join("room_r.wav"));
+        let text = pwconf::generate(
+            game,
+            self.mic.as_deref(),
+            s,
+            &pwconf::Paths { hrir: h.to_str().unwrap_or(""), room_l: l.to_str().unwrap_or(""), room_r: r.to_str().unwrap_or("") },
+        );
+        let p = pw_conf_path();
+        std::fs::create_dir_all(p.parent().unwrap()).map_err(|e| e.to_string())?;
+        std::fs::write(&p, text).map_err(|e| format!("writing {}: {e}", p.display()))
+    }
+
+    fn ensure_hrir(&self, st: &Shared) -> Result<(), String> {
+        let dest = hrir_path();
+        if sha256(&dest).as_deref() == Some(GSX_SHA256) {
+            return Ok(());
+        }
+        busy(st, Some("Downloading the GSX surround filter (HeSuVi, 27 MB)…"));
+        let tmp = runtime_dir().join("gsp-control-hesuvi");
+        let _ = std::fs::remove_dir_all(&tmp);
+        std::fs::create_dir_all(&tmp).map_err(|e| e.to_string())?;
+        let exe = tmp.join("hesuvi.exe");
+        run("curl", &["-sSL", "--fail", "-o", exe.to_str().unwrap(), HESUVI_URL])?;
+        if sha256(&exe).as_deref() != Some(HESUVI_SHA256) {
+            return Err("HeSuVi download checksum mismatch".into());
+        }
+        let out = tmp.join("x");
+        run("7z", &["e", "-y", &format!("-o{}", out.display()), exe.to_str().unwrap(), "HeSuVi/hrir/gsx.wav"])?;
+        let wav = out.join("gsx.wav");
+        if sha256(&wav).as_deref() != Some(GSX_SHA256) {
+            return Err("gsx.wav checksum mismatch".into());
+        }
+        std::fs::create_dir_all(data_dir()).map_err(|e| e.to_string())?;
+        std::fs::copy(&wav, &dest).map_err(|e| e.to_string())?;
+        let _ = std::fs::remove_dir_all(&tmp);
+        Ok(())
+    }
+
+    fn install_engine(&mut self, s: &Settings, st: &Shared) -> Result<(), String> {
+        self.refresh(st);
+        if self.game_sink.is_none() {
+            return Err("Plug in the GSA 70 dongle first".into());
+        }
+        self.ensure_hrir(st)?;
+        busy(st, Some("Writing the audio engine config…"));
+        std::fs::create_dir_all(data_dir()).map_err(|e| e.to_string())?;
+        std::fs::write(data_dir().join("room_l.wav"), sounds::room_ir(0xA5A5_1234)).map_err(|e| e.to_string())?;
+        std::fs::write(data_dir().join("room_r.wav"), sounds::room_ir(0x5A5A_4321)).map_err(|e| e.to_string())?;
+        self.write_conf(s)?;
+        let wp = wp_conf_path();
+        std::fs::create_dir_all(wp.parent().unwrap()).map_err(|e| e.to_string())?;
+        std::fs::write(&wp, pwconf::WIREPLUMBER_NOSUSPEND).map_err(|e| e.to_string())?;
+        busy(st, Some("Restarting PipeWire (audio drops for a second)…"));
+        run("systemctl", &["--user", "restart", "pipewire.service", "pipewire-pulse.service", "wireplumber.service"])?;
+        let end = Instant::now() + Duration::from_secs(15);
+        loop {
+            std::thread::sleep(Duration::from_millis(500));
+            self.refresh(st);
+            if self.eq_id.is_some() && self.surround_id.is_some() {
+                break;
+            }
+            if Instant::now() > end {
+                return Err("PipeWire restarted but the GSP sinks didn't appear — check `journalctl --user -u pipewire`".into());
+            }
+        }
+        self.route_to(if s.surround { SURROUND_NODE } else { EQ_NODE }, st);
+        if self.mic_id.is_some() {
+            let _ = run("pactl", &["set-default-source", MIC_NODE]);
+        }
+        Ok(())
+    }
+
+    fn sound_test(&self, surround: bool, st: &Shared) {
+        let target = if surround && self.surround_id.is_some() {
+            SURROUND_NODE.to_string()
+        } else if self.eq_id.is_some() {
+            EQ_NODE.to_string()
+        } else if let Some(g) = &self.game_sink {
+            g.clone()
+        } else {
+            toast(st, "Headset not found");
+            return;
+        };
+        let (ch, bytes) = if surround { sounds::surround_test() } else { sounds::stereo_test() };
+        let file = runtime_dir().join("gsp-control-test.wav");
+        if let Err(e) = std::fs::write(&file, bytes) {
+            toast(st, e.to_string());
+            return;
+        }
+        let mut c = Command::new("pw-play");
+        c.arg("--target").arg(&target);
+        if ch == 8 {
+            c.args(["--channels", "8", "--channel-map", sounds::SURROUND_MAP]);
+        }
+        match c.arg(&file).stdin(Stdio::null()).spawn() {
+            Ok(mut child) => {
+                std::thread::spawn(move || child.wait());
+            }
+            Err(e) => toast(st, format!("pw-play: {e}")),
+        }
+    }
+
+    fn stop_preview(&mut self) {
+        if let Some((_, stop, child)) = self.preview.take() {
+            stop.store(true, std::sync::atomic::Ordering::SeqCst);
+            if let Some(mut c) = child.lock().unwrap().take() {
+                let _ = c.kill();
+                let _ = c.wait();
+            }
+        }
+    }
+
+    /// Loop a clip through our chain so EQ / 7.1 changes are heard live.
+    fn start_preview(&mut self, clip: sounds::Clip, surround: bool, st: &Shared) {
+        let target = if surround && self.surround_id.is_some() {
+            SURROUND_NODE.to_string()
+        } else if self.eq_id.is_some() {
+            EQ_NODE.to_string()
+        } else if let Some(g) = &self.game_sink {
+            g.clone()
+        } else {
+            toast(st, "Headset not found");
+            return;
+        };
+        let (file, map) = match clip.source(surround) {
+            None => {
+                toast(st, format!("No {} file in ~/.local/share/gsp-control/previews", clip.label().to_lowercase()));
+                return;
+            }
+            Some(sounds::Source::File(path, map)) => (path, map),
+            Some(sounds::Source::Bytes(name, bytes, map)) => {
+                let file = runtime_dir().join(name);
+                if let Err(e) = std::fs::write(&file, &bytes) {
+                    toast(st, e.to_string());
+                    return;
+                }
+                (file, map)
+            }
+        };
+        use std::sync::{Arc, Mutex, atomic::{AtomicBool, Ordering}};
+        let stop = Arc::new(AtomicBool::new(false));
+        let child: Arc<Mutex<Option<std::process::Child>>> = Arc::default();
+        let (stop2, child2) = (stop.clone(), child.clone());
+        std::thread::spawn(move || {
+            while !stop2.load(Ordering::SeqCst) {
+                let mut c = Command::new("pw-play");
+                c.args(["--target", &target]);
+                if let Some(m) = map {
+                    c.args(["--channels", "8", "--channel-map", m]);
+                }
+                let Ok(ch) = c.arg(&file).stdin(Stdio::null()).stderr(Stdio::null()).spawn() else { return };
+                *child2.lock().unwrap() = Some(ch);
+                // Wait for this pass to finish (or be killed by stop_preview).
+                loop {
+                    std::thread::sleep(Duration::from_millis(100));
+                    let mut g = child2.lock().unwrap();
+                    match g.as_mut().map(|c| c.try_wait()) {
+                        Some(Ok(None)) => continue,
+                        _ => {
+                            g.take();
+                            break;
+                        }
+                    }
+                }
+            }
+        });
+        self.preview = Some((clip, stop, child));
+    }
+
+    fn mic_test(&self, st: &Shared) {
+        let Some(mut mic) = self.mic.clone() else {
+            toast(st, "Headset mic not found");
+            return;
+        };
+        if self.mic_id.is_some() {
+            mic = MIC_NODE.to_string(); // hear the processed voice (boost + noise reduction)
+        }
+        let out = if self.eq_id.is_some() { EQ_NODE.to_string() } else { self.game_sink.clone().unwrap_or_default() };
+        let st = st.clone();
+        std::thread::spawn(move || {
+            let file = runtime_dir().join("gsp-control-mic.wav");
+            busy(&st, Some("Recording… speak now"));
+            let rec = Command::new("pw-record").args(["--target", &mic]).arg(&file).stdin(Stdio::null()).spawn();
+            if let Ok(mut child) = rec {
+                std::thread::sleep(Duration::from_secs(4));
+                let _ = child.kill();
+                let _ = child.wait();
+                busy(&st, Some("Playing back…"));
+                let _ = Command::new("pw-play").args(["--target", &out]).arg(&file).status();
+            } else {
+                toast(&st, "pw-record failed");
+            }
+            busy(&st, None);
+        });
+    }
+
+    fn set_autostart(&self, on: bool, st: &Shared) {
+        if on {
+            let exe = std::env::current_exe().map(|p| p.display().to_string()).unwrap_or_else(|_| "gsp-control".into());
+            let unit = format!(
+                "[Unit]\nDescription=GSP Control agent (re-applies GSP 670 headset settings on reconnect)\nAfter=pipewire.service\n\n[Service]\nExecStart={exe} --agent\nRestart=on-failure\nRestartSec=5\n\n[Install]\nWantedBy=default.target\n"
+            );
+            let p = unit_path();
+            if let Err(e) = std::fs::create_dir_all(p.parent().unwrap()).and_then(|_| std::fs::write(&p, unit)) {
+                toast(st, e.to_string());
+                return;
+            }
+            let _ = run("systemctl", &["--user", "daemon-reload"]);
+            if let Err(e) = run("systemctl", &["--user", "enable", "--now", AGENT_UNIT]) {
+                toast(st, e);
+            }
+        } else if let Err(e) = run("systemctl", &["--user", "disable", "--now", AGENT_UNIT]) {
+            toast(st, e);
+        }
+    }
+}
+
+impl Platform for Linux {
+    fn refresh(&mut self, st: &Shared) {
+        // Headset control channel.
+        let found = hid::find();
+        let mut info = None;
+        let hid_state = match (&self.dev, found) {
+            (Some(d), Some(p)) if d.path == p => Hid::Ready,
+            (_, Some(p)) => match hid::Device::open(p) {
+                Ok(mut d) => {
+                    info = Some((d.name(), d.firmware(), d.serial()));
+                    self.dev = Some(d);
+                    Hid::Ready
+                }
+                Err(e) if e.kind() == std::io::ErrorKind::PermissionDenied => {
+                    self.dev = None;
+                    Hid::NoPermission
+                }
+                Err(_) => {
+                    self.dev = None;
+                    Hid::NotFound
+                }
+            },
+            (_, None) => {
+                self.dev = None;
+                Hid::NotFound
+            }
+        };
+
+        // PipeWire.
+        let sinks = pactl_list("sinks");
+        let game = sinks.iter().find(|s| name(s).contains("GSA_70") && name(s).ends_with("stereo-game"));
+        self.game_sink = game.map(|s| name(s).to_string());
+        let idx = |n: &str| sinks.iter().find(|s| name(s) == n).and_then(|s| s["index"].as_u64()).map(|i| i as u32);
+        self.eq_id = idx(EQ_NODE);
+        self.surround_id = idx(SURROUND_NODE);
+        let sources = pactl_list("sources");
+        self.mic_id = sources.iter().find(|s| name(s) == MIC_NODE).and_then(|s| s["index"].as_u64()).map(|i| i as u32);
+        // Filter-chain controls live on the chain's capture-side node.
+        let outputs = pactl_list("source-outputs");
+        let out_id = |n: &str| {
+            outputs.iter().find(|o| o["properties"]["node.name"].as_str() == Some(n)).and_then(|o| o["index"].as_u64()).map(|i| i as u32)
+        };
+        self.sidetone_id = out_id(SIDETONE_NODE);
+        self.mic_ctl_id = out_id(&format!("{MIC_NODE}.in"));
+        let mic = sources.iter().find(|s| {
+            let n = name(s);
+            n.contains("GSA_70") && n.contains("mono-chat") && !n.ends_with(".monitor")
+        });
+        self.mic = mic.map(|s| name(s).to_string());
+        let card = pactl_list("cards").into_iter().find(|c| name(c).contains("GSA_70"));
+        self.card = card.as_ref().map(|c| name(c).to_string());
+        let profile = card.as_ref().and_then(|c| c["active_profile"].as_str().map(String::from));
+        let agent = run("systemctl", &["--user", "is-enabled", AGENT_UNIT]).map(|s| s == "enabled").unwrap_or(false);
+
+        let mut s = st.lock().unwrap();
+        s.hid = hid_state;
+        if hid_state != Hid::Ready {
+            s.device_name = None;
+            s.firmware = None;
+            s.serial = None;
+        } else if let Some((n, f, se)) = info {
+            s.device_name = n;
+            s.firmware = f;
+            s.serial = se;
+        }
+        s.game_sink = game.is_some();
+        s.game_volume = game.and_then(volume);
+        s.mic_volume = mic.and_then(volume);
+        s.profile_ok = matches!(profile.as_deref(), Some(GOOD_PROFILE) | Some("output:stereo-game"));
+        s.profile = profile;
+        s.engine_installed = pw_conf_path().exists() && hrir_path().exists();
+        s.engine_running = self.eq_id.is_some();
+        s.surround_running = self.surround_id.is_some();
+        s.default_sink = run("pactl", &["get-default-sink"]).ok();
+        s.agent_enabled = agent;
+    }
+
+    fn exec(&mut self, cmd: Cmd, st: &Shared) {
+        // Live tweaks don't change anything the status shows; skip the refresh.
+        let quick = matches!(cmd, Cmd::Eq(_) | Cmd::Reverb(_) | Cmd::GameVolume(_) | Cmd::VoiceBoost(_) | Cmd::Persist(_));
+        self.exec_inner(cmd, st);
+        if !quick {
+            self.refresh(st);
+        }
+    }
+}
+
+impl Linux {
+    fn exec_inner(&mut self, cmd: Cmd, st: &Shared) {
+        match cmd {
+            Cmd::ApplyAll(s) => {
+                self.set_params(self.eq_id, &pwconf::eq_params(&s.eq), st);
+                self.set_params(self.surround_id, &pwconf::reverb_params(s.reverb), st);
+                self.set_params(self.mic_ctl_id, &pwconf::noise_params(s.noise_reduction.unwrap_or(false)), st);
+                self.set_params(self.mic_ctl_id, &pwconf::boost_params(s.voice_boost), st);
+                if let Some(v) = s.sidetone {
+                    self.set_params(self.sidetone_id, &pwconf::sidetone_params(v), st);
+                }
+                if self.dev.is_some() {
+                    for (op, v, what) in headset_values(&s) {
+                        self.hid_set(op, v, what, st);
+                    }
+                }
+            }
+            Cmd::Eq(g) => self.set_params(self.eq_id, &pwconf::eq_params(&g), st),
+            Cmd::Reverb(r) => self.set_params(self.surround_id, &pwconf::reverb_params(r), st),
+            Cmd::Surround(on) => {
+                let (node, present) = if on { (SURROUND_NODE, self.surround_id.is_some()) } else { (EQ_NODE, self.eq_id.is_some()) };
+                if present {
+                    self.route_to(node, st);
+                    toast(st, if on { "Virtual 7.1 on — set games to 7.1 output and relaunch them" } else { "Stereo (2.0)" });
+                } else {
+                    toast(st, "Set up the audio engine first (Settings tab)");
+                }
+            }
+            Cmd::Sidetone(v) => self.set_params(self.sidetone_id, &pwconf::sidetone_params(v), st),
+            Cmd::NoiseReduction(on) => self.set_params(self.mic_ctl_id, &pwconf::noise_params(on), st),
+            Cmd::AutoPowerOff(m) => self.hid_set(hid::SET_AUTO_POWER_OFF, m, "Auto power-off", st),
+            Cmd::GameVolume(v) => {
+                if let Some(g) = &self.game_sink {
+                    let _ = run("pactl", &["set-sink-volume", g, &format!("{:.0}%", v * 100.0)]);
+                }
+            }
+            Cmd::VoiceBoost(db) => self.set_params(self.mic_ctl_id, &pwconf::boost_params(db), st),
+            Cmd::SoundTest(surround) => {
+                self.stop_preview();
+                self.sound_test(surround, st);
+            }
+            Cmd::Preview(clip, surround) => {
+                self.stop_preview();
+                if let Some(c) = clip {
+                    self.start_preview(c, surround, st);
+                }
+                st.lock().unwrap().preview = self.preview.as_ref().map(|p| p.0);
+            }
+            Cmd::MicTest => self.mic_test(st),
+            Cmd::Persist(s) => {
+                if pw_conf_path().exists()
+                    && let Err(e) = self.write_conf(&s)
+                {
+                    toast(st, e);
+                }
+            }
+            Cmd::InstallEngine(s) => {
+                match self.install_engine(&s, st) {
+                    Ok(()) => toast(st, "Audio engine ready — pick \"GSP 670 Game (EQ)\" as Steam's output"),
+                    Err(e) => toast(st, e),
+                }
+                busy(st, None);
+            }
+            Cmd::FixProfile => match &self.card {
+                Some(c) => {
+                    if let Err(e) = run("pactl", &["set-card-profile", c, GOOD_PROFILE]) {
+                        toast(st, e);
+                    }
+                }
+                None => toast(st, "Headset not found"),
+            },
+            Cmd::Autostart(on) => self.set_autostart(on, st),
+            Cmd::MicLive(on) => {
+                if let Some(mut c) = self.mic_live.take() {
+                    let _ = c.kill();
+                    let _ = c.wait();
+                }
+                let target = if self.mic_id.is_some() { Some(MIC_NODE.to_string()) } else { self.mic.clone() };
+                if on && let Some(mic) = &target {
+                    match Command::new("pw-record")
+                        .args(["--target", mic, "--media-role", "Communication", "/dev/null"])
+                        .stdin(Stdio::null())
+                        .stdout(Stdio::null())
+                        .stderr(Stdio::null())
+                        .spawn()
+                    {
+                        Ok(c) => self.mic_live = Some(c),
+                        Err(e) => toast(st, format!("couldn't open the mic: {e}")),
+                    }
+                }
+                st.lock().unwrap().mic_live = self.mic_live.is_some();
+            }
+        }
+    }
+}
+
+// ---------------------------------------------------------------- agent
+
+/// The headset settings the user has chosen (unset ones are never sent).
+fn headset_values(s: &Settings) -> Vec<(u8, u8, &'static str)> {
+    [
+        s.auto_power_off.map(|v| (hid::SET_AUTO_POWER_OFF, v, "Auto power-off")),
+    ]
+    .into_iter()
+    .flatten()
+    .collect()
+}
+
+fn apply_headset(dev: &mut hid::Device, s: &Settings) {
+    for (op, v, what) in headset_values(s) {
+        match dev.secom(op, Some(v)) {
+            Ok(_) => eprintln!("set {what} = {v}"),
+            Err(e) => eprintln!("set {what} failed: {e}"),
+        }
+    }
+}
+
+pub fn agent() {
+    eprintln!("gsp-control agent started");
+    loop {
+        let Some(path) = hid::find() else {
+            std::thread::sleep(Duration::from_secs(3));
+            continue;
+        };
+        let mut dev = match hid::Device::open(path.clone()) {
+            Ok(d) => d,
+            Err(e) => {
+                eprintln!("can't open {}: {e}", path.display());
+                std::thread::sleep(Duration::from_secs(10));
+                continue;
+            }
+        };
+        eprintln!("dongle at {}", path.display());
+        let mut apply_at = Some(Instant::now() + Duration::from_millis(1500));
+        let mut last_apply = Instant::now() - Duration::from_secs(3600);
+        loop {
+            if let Some(t) = apply_at
+                && Instant::now() >= t
+            {
+                apply_headset(&mut dev, &config::load());
+                apply_at = None;
+                last_apply = Instant::now();
+            }
+            match dev.read(500) {
+                Err(e) => {
+                    eprintln!("dongle gone: {e}");
+                    break;
+                }
+                Ok(Some(r)) if r.marker == [0x00, 0x01] && r.payload.len() >= 4 => {
+                    // Connection-class events (headset powered on / re-linked).
+                    let w0 = u16::from_le_bytes([r.payload[0], r.payload[1]]);
+                    let w1 = u16::from_le_bytes([r.payload[2], r.payload[3]]);
+                    if (w0 == 0x0006 || w0 == 0x0001) && w1 == 0x00F0 && last_apply.elapsed() > Duration::from_secs(20) && apply_at.is_none() {
+                        eprintln!("link event {:02x?}, re-applying shortly", &r.payload[..r.payload.len().min(8)]);
+                        apply_at = Some(Instant::now() + Duration::from_secs(2));
+                    }
+                }
+                _ => {}
+            }
+        }
+        std::thread::sleep(Duration::from_secs(2));
+    }
+}

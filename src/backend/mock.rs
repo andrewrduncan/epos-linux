@@ -1,0 +1,68 @@
+//! Simulated headset for building the UI on a Mac (or Linux with GSP_MOCK=1).
+
+use super::{Cmd, Hid, Platform, Shared, busy, toast};
+
+pub struct Mock {
+    game_volume: f32,
+    mic_volume: f32,
+    engine: bool,
+    agent: bool,
+}
+
+impl Default for Mock {
+    fn default() -> Self {
+        Self { game_volume: 0.8, mic_volume: 1.0, engine: true, agent: true }
+    }
+}
+
+impl Platform for Mock {
+    fn refresh(&mut self, st: &Shared) {
+        let mut s = st.lock().unwrap();
+        s.mock = true;
+        s.hid = Hid::Ready;
+        s.device_name = Some("EPOS GSA 70".into());
+        s.firmware = Some("3.14.2".into());
+        s.serial = Some("A002731213800398".into());
+        s.game_sink = true;
+        s.profile = Some("output:stereo-game+input:mono-chat".into());
+        s.profile_ok = true;
+        s.engine_installed = self.engine;
+        s.engine_running = self.engine;
+        s.surround_running = self.engine;
+        s.game_volume = Some(self.game_volume);
+        s.mic_volume = Some(self.mic_volume);
+        s.agent_enabled = self.agent;
+    }
+
+    fn exec(&mut self, cmd: Cmd, st: &Shared) {
+        match cmd {
+            Cmd::GameVolume(v) => self.game_volume = v,
+            Cmd::VoiceBoost(_) => {}
+            Cmd::Sidetone(v) => toast(st, format!("Sidetone {v}")),
+            Cmd::NoiseReduction(on) => toast(st, format!("Noise reduction {}", if on { "on" } else { "off" })),
+            Cmd::AutoPowerOff(m) => toast(st, if m == 0 { "Auto power-off: never".into() } else { format!("Auto power-off: {m} min") }),
+            Cmd::Surround(on) => toast(st, if on { "Virtual 7.1 on" } else { "Stereo (2.0)" }),
+            Cmd::SoundTest(on) => toast(st, if on { "(simulated) 7.1 walk-around test" } else { "(simulated) left, right, both" }),
+            Cmd::MicTest => {
+                busy(st, Some("Recording… speak now"));
+                std::thread::sleep(std::time::Duration::from_secs(3));
+                busy(st, Some("Playing back…"));
+                std::thread::sleep(std::time::Duration::from_secs(2));
+                busy(st, None);
+            }
+            Cmd::InstallEngine(_) => {
+                busy(st, Some("Setting up the audio engine…"));
+                std::thread::sleep(std::time::Duration::from_secs(2));
+                busy(st, None);
+                self.engine = true;
+                toast(st, "Audio engine ready");
+            }
+            Cmd::FixProfile => toast(st, "Headset set to Game + mic"),
+            Cmd::Autostart(on) => self.agent = on,
+            Cmd::MicLive(on) => st.lock().unwrap().mic_live = on,
+            Cmd::Preview(c, _) => st.lock().unwrap().preview = c,
+            Cmd::Eq(_) | Cmd::Reverb(_) | Cmd::Persist(_) | Cmd::ApplyAll(_) => {}
+        }
+        self.refresh(st);
+    }
+}

@@ -1,0 +1,9 @@
+/target
+/build-previews/
+/decky/node_modules/
+/decky/dist/
+*.flac
+*.mp3
+*.wav
+*.ogg
+*.opus
