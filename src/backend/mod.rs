@@ -34,6 +34,8 @@ pub enum Cmd {
     /// Rewrite the PipeWire config with the current values (no restart).
     Persist(Settings),
     InstallEngine(Settings),
+    /// Install / update the engine system-wide (admin password), like a driver.
+    InstallSystemEngine(Settings),
     FixProfile,
     Autostart(bool),
 }
@@ -59,6 +61,8 @@ pub struct Status {
     pub profile_ok: bool,
     pub engine_installed: bool,
     pub engine_running: bool,
+    /// Engine installed system-wide (/etc), so it survives Steam's Reset Audio.
+    pub engine_system: bool,
     pub surround_running: bool,
     pub default_sink: Option<String>,
     pub game_volume: Option<f32>,

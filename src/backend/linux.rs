@@ -92,9 +92,19 @@ fn overlay_source() -> Option<PathBuf> {
 
 /// Admin part of setup, as one script: udev rule and/or Decky overlay.
 /// Uses sudo when there's a terminal (install.sh sets EPOS_USE_SUDO=1), else pkexec.
-fn system_setup(udev: bool, overlay: bool) -> Result<String, String> {
+fn system_setup(udev: bool, overlay: bool, engine: Option<&std::path::Path>) -> Result<String, String> {
     let mut script = String::from("set -e\n");
     let mut done = Vec::new();
+    if let Some(e) = engine {
+        script += &format!(
+            "install -d -m 755 {SYS_DATA} /etc/pipewire/pipewire.conf.d {SYS_WP_DIR}\n\
+             install -m 644 '{e}/hrir_gsx.wav' '{e}/room_l.wav' '{e}/room_r.wav' {SYS_DATA}/\n\
+             install -m 644 '{e}/60-epos-linux.conf' {SYS_PW_CONF}\n\
+             install -m 644 '{e}/51-epos-linux-profile.conf' '{e}/52-epos-linux-nosuspend.conf' {SYS_WP_DIR}/\n",
+            e = e.display()
+        );
+        done.push("system-wide audio engine");
+    }
     if udev {
         let tmp = runtime_dir().join("epos-linux-udev.rules");
         std::fs::write(&tmp, UDEV_RULE).map_err(|e| e.to_string())?;
@@ -161,24 +171,24 @@ pub fn setup_cli() {
     let mut s = config::load();
     s.autostart = true;
     let _ = config::save(&s);
-    if st.lock().unwrap().game_sink {
-        match p.install_engine(&s, &st) {
-            Ok(()) => println!("  [ok] audio engine (EQ, virtual 7.1, mic chain)"),
-            Err(e) => println!("  [!!] audio engine: {e}"),
-        }
-    } else {
-        println!("  [--] audio engine: plug in the headset dongle, then press SET UP in the app");
-    }
     let udev = !std::path::Path::new(UDEV_RULE_PATH).exists();
     let overlay = decky_plugins().is_dir();
     if !overlay {
         println!("  [--] Steam overlay: Decky Loader not installed (optional)");
     }
-    if udev || overlay {
-        println!("  [..] admin steps: {}", [udev.then_some("headset access"), overlay.then_some("Steam overlay")].into_iter().flatten().collect::<Vec<_>>().join(", "));
-        match system_setup(udev, overlay) {
+    if st.lock().unwrap().game_sink {
+        println!("  [..] admin step (one password prompt): system-wide audio engine{}{}", if udev { ", headset access" } else { "" }, if overlay { ", Steam overlay" } else { "" });
+        match p.install_engine_system(&s, &st, udev, overlay) {
             Ok(m) => println!("  [ok] {m}"),
             Err(e) => println!("  [!!] {e}"),
+        }
+    } else {
+        println!("  [--] audio engine: plug in the headset dongle, then press SET UP in the app");
+        if udev || overlay {
+            match system_setup(udev, overlay, None) {
+                Ok(m) => println!("  [ok] {m}"),
+                Err(e) => println!("  [!!] {e}"),
+            }
         }
     }
     println!("Done. Open \"EPOS Linux\" from your app menu, or add {} to Steam as a non-Steam game.", link_path().display());
@@ -218,9 +228,31 @@ fn engine_marker() -> PathBuf {
     data_dir().join("engine-installed")
 }
 
-/// True when the engine was installed but its PipeWire/WirePlumber files are gone.
+// System-wide engine (installed with the admin password, like a driver): survives Steam's
+// "Reset Audio", which only clears the user's PipeWire/WirePlumber config.
+const SYS_PW_CONF: &str = "/etc/pipewire/pipewire.conf.d/60-epos-linux.conf";
+const SYS_WP_DIR: &str = "/etc/wireplumber/wireplumber.conf.d";
+const SYS_DATA: &str = "/var/lib/epos-linux";
+
+fn system_engine() -> bool {
+    std::path::Path::new(SYS_PW_CONF).exists()
+}
+
+/// Lives in the user's WirePlumber config dir; Steam's Reset Audio deletes that dir, so the
+/// marker vanishing tells the agent to restore the profile / defaults / live values.
+fn reset_marker() -> PathBuf {
+    home().join(".config/wireplumber/epos-linux.marker")
+}
+
+fn touch_reset_marker() {
+    let m = reset_marker();
+    let _ = std::fs::create_dir_all(m.parent().unwrap());
+    let _ = std::fs::write(m, "Removed by an audio reset; epos-linux recreates it.\n");
+}
+
+/// True when the (per-user) engine was installed but its PipeWire/WirePlumber files are gone.
 fn engine_config_missing() -> bool {
-    engine_marker().exists() && [pw_conf_path(), wp_conf_path(), wp_profile_path()].iter().any(|p| !p.exists())
+    !system_engine() && engine_marker().exists() && [pw_conf_path(), wp_conf_path(), wp_profile_path()].iter().any(|p| !p.exists())
 }
 fn unit_path() -> PathBuf {
     home().join(".config/systemd/user").join(AGENT_UNIT)
@@ -388,12 +420,99 @@ impl Linux {
         Ok(())
     }
 
+    /// After the engine's devices exist: headset profile, default output (by MODE),
+    /// default mic, and the user's live values.
+    fn after_engine_up(&mut self, s: &Settings, st: &Shared) {
+        if let Some(c) = self.card.clone() {
+            let _ = run("pactl", &["set-card-profile", &c, GOOD_PROFILE]);
+        }
+        self.refresh(st);
+        let target = if s.surround && self.surround_id.is_some() { SURROUND_NODE.to_string() } else { self.game_sink.clone().unwrap_or_default() };
+        if !target.is_empty() {
+            self.route_to(&target, st);
+        }
+        if self.mic_id.is_some() {
+            let _ = run("pactl", &["set-default-source", MIC_NODE]);
+        }
+        self.exec_inner(Cmd::ApplyAll(s.clone()), st);
+        touch_reset_marker();
+    }
+
+    fn wait_for_engine(&mut self, st: &Shared) -> Result<(), String> {
+        let end = Instant::now() + Duration::from_secs(15);
+        loop {
+            std::thread::sleep(Duration::from_millis(500));
+            self.refresh(st);
+            if self.eq_id.is_some() && self.surround_id.is_some() {
+                return Ok(());
+            }
+            if Instant::now() > end {
+                return Err("PipeWire restarted but the engine's devices didn't appear — check `journalctl --user -u pipewire`".into());
+            }
+        }
+    }
+
+    /// Stage the system-wide engine files (config pointing at /var/lib/epos-linux).
+    fn stage_system_engine(&mut self, s: &Settings, st: &Shared) -> Result<PathBuf, String> {
+        let game = self.game_sink.clone().ok_or("Plug in the GSA 70 dongle first")?;
+        self.ensure_hrir(st)?;
+        let dir = runtime_dir().join("epos-linux-engine");
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).map_err(|e| e.to_string())?;
+        std::fs::copy(hrir_path(), dir.join("hrir_gsx.wav")).map_err(|e| e.to_string())?;
+        std::fs::write(dir.join("room_l.wav"), sounds::room_ir(0xA5A5_1234)).map_err(|e| e.to_string())?;
+        std::fs::write(dir.join("room_r.wav"), sounds::room_ir(0x5A5A_4321)).map_err(|e| e.to_string())?;
+        let paths = pwconf::Paths {
+            hrir: &format!("{SYS_DATA}/hrir_gsx.wav"),
+            room_l: &format!("{SYS_DATA}/room_l.wav"),
+            room_r: &format!("{SYS_DATA}/room_r.wav"),
+        };
+        let text = pwconf::generate(&game, self.mic.as_deref(), s, &paths);
+        std::fs::write(dir.join("60-epos-linux.conf"), text).map_err(|e| e.to_string())?;
+        std::fs::write(dir.join("51-epos-linux-profile.conf"), pwconf::WIREPLUMBER_PROFILE).map_err(|e| e.to_string())?;
+        std::fs::write(dir.join("52-epos-linux-nosuspend.conf"), pwconf::WIREPLUMBER_NOSUSPEND).map_err(|e| e.to_string())?;
+        Ok(dir)
+    }
+
+    /// Install (or update) the engine system-wide, together with any other admin steps,
+    /// behind one password prompt. Removes the per-user copy so devices aren't duplicated.
+    pub fn install_engine_system(&mut self, s: &Settings, st: &Shared, udev: bool, overlay: bool) -> Result<String, String> {
+        self.refresh(st);
+        remove_legacy();
+        busy(st, Some("Preparing the system-wide audio engine…"));
+        let stage = self.stage_system_engine(s, st)?;
+        let unchanged = std::fs::read_to_string(SYS_PW_CONF).ok() == std::fs::read_to_string(stage.join("60-epos-linux.conf")).ok();
+        busy(st, Some("Waiting for the admin password…"));
+        let msg = system_setup(udev, overlay, Some(&stage))?;
+        let _ = std::fs::remove_dir_all(&stage);
+        let had_user_copy = pw_conf_path().exists();
+        for p in [pw_conf_path(), wp_conf_path(), wp_profile_path()] {
+            let _ = std::fs::remove_file(p);
+        }
+        let _ = std::fs::write(engine_marker(), "system");
+        if !unchanged || had_user_copy || self.eq_id.is_none() {
+            busy(st, Some("Restarting PipeWire (audio drops for a second)…"));
+            run("systemctl", &["--user", "restart", "pipewire.service", "pipewire-pulse.service", "wireplumber.service"])?;
+            self.wait_for_engine(st)?;
+        }
+        self.after_engine_up(s, st);
+        Ok(msg)
+    }
+
     pub fn install_engine(&mut self, s: &Settings, st: &Shared) -> Result<(), String> {
         self.refresh(st);
         if self.game_sink.is_none() {
             return Err("Plug in the GSA 70 dongle first".into());
         }
         remove_legacy();
+        if system_engine() {
+            // The engine is installed system-wide: nothing to write, just bring the user's setup back.
+            if self.eq_id.is_none() {
+                return Err("the system-wide engine isn't running — restart PipeWire or use REPAIR".into());
+            }
+            self.after_engine_up(s, st);
+            return Ok(());
+        }
         self.ensure_hrir(st)?;
         busy(st, Some("Writing the audio engine config…"));
         std::fs::create_dir_all(data_dir()).map_err(|e| e.to_string())?;
@@ -423,26 +542,8 @@ impl Linux {
         }
         busy(st, Some("Restarting PipeWire (audio drops for a second)…"));
         run("systemctl", &["--user", "restart", "pipewire.service", "pipewire-pulse.service", "wireplumber.service"])?;
-        let end = Instant::now() + Duration::from_secs(15);
-        loop {
-            std::thread::sleep(Duration::from_millis(500));
-            self.refresh(st);
-            if self.eq_id.is_some() && self.surround_id.is_some() {
-                break;
-            }
-            if Instant::now() > end {
-                return Err("PipeWire restarted but the GSP sinks didn't appear — check `journalctl --user -u pipewire`".into());
-            }
-        }
-        if let Some(c) = self.card.clone() {
-            let _ = run("pactl", &["set-card-profile", &c, GOOD_PROFILE]);
-            self.refresh(st);
-        }
-        let target = if s.surround { SURROUND_NODE.to_string() } else { self.game_sink.clone().unwrap_or_default() };
-        self.route_to(&target, st);
-        if self.mic_id.is_some() {
-            let _ = run("pactl", &["set-default-source", MIC_NODE]);
-        }
+        self.wait_for_engine(st)?;
+        self.after_engine_up(s, st);
         Ok(())
     }
 
@@ -634,7 +735,8 @@ impl Platform for Linux {
         s.mic_volume = mic.and_then(volume);
         s.profile_ok = matches!(profile.as_deref(), Some(GOOD_PROFILE) | Some("output:stereo-game"));
         s.profile = profile;
-        s.engine_installed = pw_conf_path().exists() && hrir_path().exists();
+        s.engine_installed = system_engine() || (pw_conf_path().exists() && hrir_path().exists());
+        s.engine_system = system_engine();
         s.engine_running = self.eq_id.is_some();
         s.surround_running = self.surround_id.is_some();
         s.default_sink = run("pactl", &["get-default-sink"]).ok();
@@ -722,9 +824,16 @@ impl Linux {
                 None => toast(st, "Headset not found"),
             },
             Cmd::Autostart(on) => self.set_autostart(on, st),
+            Cmd::InstallSystemEngine(s) => {
+                match self.install_engine_system(&s, st, false, false) {
+                    Ok(m) => toast(st, format!("{m} — survives Steam's Reset Audio")),
+                    Err(e) => toast(st, e),
+                }
+                busy(st, None);
+            }
             Cmd::SystemSetup { udev, overlay } => {
                 busy(st, Some("Waiting for the admin password…"));
-                match system_setup(udev, overlay) {
+                match system_setup(udev, overlay, None) {
                     Ok(m) if !m.is_empty() => toast(st, m),
                     Ok(_) => {}
                     Err(e) => toast(st, e),
@@ -778,8 +887,33 @@ fn apply_headset(dev: &mut hid::Device, s: &Settings) {
 
 /// Watches for the engine's config vanishing (Steam "Reset Audio") and rebuilds it.
 fn engine_watchdog() {
+    let mut last_ids: Option<(u32, u32)> = None;
+    let st: Shared = std::sync::Arc::default();
+    let mut p = Linux::new();
     loop {
         std::thread::sleep(Duration::from_secs(5));
+        if system_engine() {
+            if !reset_marker().exists() {
+                // Steam "Reset Audio" (or similar) wiped the user's audio state.
+                eprintln!("audio reset detected — restoring headset profile, defaults and settings");
+                std::thread::sleep(Duration::from_secs(4));
+                p.refresh(&st);
+                if p.eq_id.is_some() {
+                    p.after_engine_up(&config::load(), &st);
+                    eprintln!("restored after audio reset");
+                }
+                continue;
+            }
+            p.refresh(&st);
+            let ids = p.eq_id.zip(p.surround_id);
+            if ids.is_some() && ids != last_ids {
+                // Engine devices (re)appeared: boot, PipeWire restart. Apply the saved values.
+                p.exec_inner(Cmd::ApplyAll(config::load()), &st);
+                eprintln!("applied saved settings to the audio engine");
+            }
+            last_ids = ids;
+            continue;
+        }
         if !engine_config_missing() {
             continue;
         }

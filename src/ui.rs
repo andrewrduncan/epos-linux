@@ -417,7 +417,7 @@ impl App {
             Focus::NoiseRed => self.set_noise(!self.s.noise_reduction.unwrap_or(false)),
             Focus::MicTest => self.be.send(Cmd::MicTest),
             Focus::Agent => self.set_agent(!self.s.autostart),
-            Focus::Engine => self.be.send(Cmd::InstallEngine(self.s.clone())),
+            Focus::Engine => self.be.send(if self.st.engine_system { Cmd::InstallEngine(self.s.clone()) } else { Cmd::InstallSystemEngine(self.s.clone()) }),
             Focus::Profile => self.be.send(Cmd::FixProfile),
             Focus::Access => self.be.send(Cmd::SystemSetup { udev: true, overlay: false }),
             Focus::Overlay => self.be.send(Cmd::SystemSetup { udev: false, overlay: true }),
@@ -1249,8 +1249,10 @@ impl App {
         }
 
         text(p, pos2(r, top + 230.0 * sc), "AUDIO ENGINE", 13.0 * sc, DIM, Align2::LEFT_CENTER);
-        let eng = if self.st.engine_running && self.st.surround_running {
-            "RUNNING · EQ + VIRTUAL 7.1"
+        let eng = if self.st.engine_running && self.st.engine_system {
+            "SYSTEM-WIDE · EQ + VIRTUAL 7.1 + MIC"
+        } else if self.st.engine_running && self.st.surround_running {
+            "PER-USER · EQ + VIRTUAL 7.1"
         } else if self.st.engine_installed {
             "INSTALLED · NOT RUNNING"
         } else {
@@ -1258,11 +1260,18 @@ impl App {
         };
         text(p, pos2(r, top + 254.0 * sc), eng, 15.0 * sc, TEXT, Align2::LEFT_CENTER);
         let b = Rect::from_min_size(pos2(r, top + 280.0 * sc), vec2(150.0 * sc, 38.0 * sc));
-        let label = if self.st.busy.is_some() { "WORKING…" } else if self.st.engine_installed { "REPAIR" } else { "SET UP" };
+        let label = if self.st.busy.is_some() {
+            "WORKING…"
+        } else if self.st.engine_system {
+            "REPAIR"
+        } else {
+            "INSTALL SYSTEM-WIDE"
+        };
+        let b = Rect::from_min_size(b.min, vec2(230.0 * sc, b.height()));
         self.reg(p, Focus::Engine, b, sc);
         if button(ui, "engine", b, Btn::Text(label), self.focused(Focus::Engine), sc) && self.st.busy.is_none() {
             self.focus = Focus::Engine;
-            self.be.send(Cmd::InstallEngine(self.s.clone()));
+            self.be.send(if self.st.engine_system { Cmd::InstallEngine(self.s.clone()) } else { Cmd::InstallSystemEngine(self.s.clone()) });
         }
         if let Some(d) = &self.st.default_sink {
             let routed = if d.contains("GSA_70") || d.contains("GSP_670") {

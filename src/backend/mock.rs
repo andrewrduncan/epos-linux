@@ -59,6 +59,10 @@ impl Platform for Mock {
                 self.engine = true;
                 toast(st, "Audio engine ready");
             }
+            Cmd::InstallSystemEngine(_) => {
+                self.engine = true;
+                toast(st, "(simulated) system-wide engine installed");
+            }
             Cmd::FixProfile => toast(st, "Headset set to Game + mic"),
             Cmd::Autostart(on) => self.agent = on,
             Cmd::MicLive(on) => st.lock().unwrap().mic_live = on,
