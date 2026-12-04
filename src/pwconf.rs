@@ -318,6 +318,19 @@ monitor.alsa.rules = [
       }
     }
   }
+  {
+    # The headset output must clock the graph. If the mic (a separate 16 kHz USB stream that
+    # always-on sidetone keeps running) drives it instead, the output underruns ~90x/s: silence.
+    matches = [
+      { node.name = "~alsa_output.*GSA_70.*" }
+      { node.name = "~alsa_output.*GSP_?670.*" }
+    ]
+    actions = {
+      update-props = {
+        priority.driver = 3000
+      }
+    }
+  }
 ]
 "#;
 
@@ -335,6 +348,7 @@ mod tests {
         assert_eq!(c.matches("filter.smart = true").count(), 1);
         assert!(!c.contains("target.object = \"epos_linux.eq\""));
         assert_eq!(c.matches("label = convolver").count(), 18);
+        assert!(WIREPLUMBER_NOSUSPEND.contains("priority.driver = 3000"));
         assert!(c.contains("input = \"mixL:In 8\""));
         assert!(c.contains("input = \"mixR:In 8\""));
         assert!(c.contains("label = noise_suppressor_mono"));
