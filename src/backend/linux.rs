@@ -434,6 +434,13 @@ impl Linux {
         if self.mic_id.is_some() {
             let _ = run("pactl", &["set-default-source", MIC_NODE]);
         }
+        // Audio resets put device volumes back to WirePlumber's default (40%).
+        if let Some(g) = &self.game_sink {
+            let _ = run("pactl", &["set-sink-volume", g, &format!("{:.0}%", s.game_volume.clamp(0.0, 1.0) * 100.0)]);
+        }
+        for n in [EQ_NODE, SURROUND_NODE] {
+            let _ = run("pactl", &["set-sink-volume", n, "100%"]);
+        }
         self.exec_inner(Cmd::ApplyAll(s.clone()), st);
         touch_reset_marker();
     }
@@ -788,6 +795,9 @@ impl Linux {
             Cmd::NoiseReduction(on) => self.set_params(self.mic_ctl_id, &pwconf::noise_params(on), st),
             Cmd::AutoPowerOff(m) => self.hid_set(hid::SET_AUTO_POWER_OFF, m, "Auto power-off", st),
             Cmd::GameVolume(v) => {
+                let mut s = config::load();
+                s.game_volume = v.clamp(0.0, 1.0);
+                let _ = config::save(&s);
                 if let Some(g) = &self.game_sink {
                     let _ = run("pactl", &["set-sink-volume", g, &format!("{:.0}%", v * 100.0)]);
                 }
@@ -886,12 +896,38 @@ fn apply_headset(dev: &mut hid::Device, s: &Settings) {
 }
 
 /// Watches for the engine's config vanishing (Steam "Reset Audio") and rebuilds it.
+/// The output an app (e.g. Steam's audio menu) last asked to be the default.
+fn configured_default_sink() -> Option<String> {
+    let out = run("pw-metadata", &["-n", "default", "0", "default.configured.audio.sink"]).ok()?;
+    let i = out.find("\"name\"")?;
+    let rest = &out[i + 6..];
+    let start = rest.find('"')? + 1;
+    let end = start + rest[start..].find('"')?;
+    Some(rest[start..end].to_string())
+}
+
 fn engine_watchdog() {
     let mut last_ids: Option<(u32, u32)> = None;
     let st: Shared = std::sync::Arc::default();
     let mut p = Linux::new();
+    let mut tick = 0u32;
     loop {
-        std::thread::sleep(Duration::from_secs(5));
+        std::thread::sleep(Duration::from_millis(1500));
+        tick += 1;
+        // Picking the EQ filter in Steam's menu: a smart filter can't be the default output,
+        // so WirePlumber would ignore it. Translate it to the headset (the EQ sits in front).
+        if configured_default_sink().as_deref() == Some(EQ_NODE) {
+            p.refresh(&st);
+            // Follow the app's MODE: 7.1 -> the surround output, 2.0 -> the headset itself.
+            let target = if config::load().surround && p.surround_id.is_some() { Some(SURROUND_NODE.to_string()) } else { p.game_sink.clone() };
+            if let Some(t) = target {
+                p.route_to(&t, &st);
+                eprintln!("default output set to the EQ filter -> using {t} (EQ applies)");
+            }
+        }
+        if tick % 3 != 0 {
+            continue;
+        }
         if system_engine() {
             if !reset_marker().exists() {
                 // Steam "Reset Audio" (or similar) wiped the user's audio state.

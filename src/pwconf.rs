@@ -16,7 +16,7 @@ use std::fmt::Write;
 
 pub const EQ_NODE: &str = "epos_linux.eq";
 pub const SURROUND_NODE: &str = "epos_linux.surround";
-pub const EQ_DESC: &str = "GSP 670 Game (EQ)";
+pub const EQ_DESC: &str = "EPOS GSA 70 (EQ)";
 pub const SURROUND_DESC: &str = "GSP 670 Virtual 7.1";
 pub const MIC_NODE: &str = "epos_linux.mic";
 pub const MIC_DESC: &str = "GSP 670 Mic";

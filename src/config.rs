@@ -32,6 +32,8 @@ pub struct Settings {
     pub auto_power_off: Option<u8>,
     /// Mic compressor make-up gain in dB (0..=18): raises average voice level, limiter stops clipping.
     pub voice_boost: f32,
+    /// Headset (Game channel) output volume, 0..=1; restored after audio resets.
+    pub game_volume: f32,
     /// Run the background agent at login (re-applies headset settings on reconnect).
     pub autostart: bool,
 }
@@ -48,6 +50,7 @@ impl Default for Settings {
             noise_reduction: None,
             auto_power_off: None,
             voice_boost: 8.0,
+            game_volume: 1.0,
             autostart: true,
         }
     }

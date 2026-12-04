@@ -321,7 +321,8 @@ pub fn cli_set(patch: &str) -> Result<(), String> {
         cmds.push(Cmd::VoiceBoost(s.voice_boost));
     }
     if let Some(v) = num("game_volume") {
-        cmds.push(Cmd::GameVolume(v.clamp(0.0, 1.0)));
+        s.game_volume = v.clamp(0.0, 1.0);
+        cmds.push(Cmd::GameVolume(s.game_volume));
     }
     for c in cmds {
         p.exec(c, &st);

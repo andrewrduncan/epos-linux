@@ -284,6 +284,7 @@ impl App {
 
     fn set_game_volume(&mut self, v: f32) {
         let v = v.clamp(0.0, 1.0);
+        self.s.game_volume = v;
         self.st.game_volume = Some(v);
         self.be.send(Cmd::GameVolume(v));
     }
