@@ -23,6 +23,167 @@ const LEGACY_FILES: [&str; 3] = [
     ".config/systemd/user/gsp-control-agent.service",
 ];
 
+// ---------------------------------------------------------------- install / setup
+
+/// Stable command path everything points at (Steam shortcut, agent, Decky overlay).
+/// For an AppImage it's a symlink to wherever the AppImage currently lives.
+fn link_path() -> PathBuf {
+    home().join(".local/bin/epos-linux")
+}
+
+/// The real program: the AppImage file when run as one, else this executable.
+fn self_path() -> Option<PathBuf> {
+    std::env::var_os("APPIMAGE").map(PathBuf::from).or_else(|| std::env::current_exe().ok())
+}
+
+/// Point ~/.local/bin/epos-linux at this AppImage (re-run each launch, so moving the AppImage heals).
+pub fn ensure_link() {
+    let (Some(me), link) = (self_path(), link_path()) else { return };
+    if std::env::var_os("APPIMAGE").is_none() || std::fs::read_link(&link).ok().as_ref() == Some(&me) {
+        return; // dev/plain installs manage ~/.local/bin themselves
+    }
+    let _ = std::fs::create_dir_all(link.parent().unwrap());
+    let _ = std::fs::remove_file(&link);
+    let _ = std::os::unix::fs::symlink(&me, &link);
+}
+
+const ICON: &[u8] = include_bytes!("../../packaging/epos-linux.png");
+
+/// Desktop menu entry + icon.
+pub fn ensure_desktop_entry() {
+    let icon = home().join(".local/share/icons/hicolor/256x256/apps/epos-linux.png");
+    let _ = std::fs::create_dir_all(icon.parent().unwrap());
+    if std::fs::read(&icon).map(|b| b != ICON).unwrap_or(true) {
+        let _ = std::fs::write(&icon, ICON);
+    }
+    let entry = format!(
+        "[Desktop Entry]\nType=Application\nName=EPOS Linux\nComment=EQ, virtual 7.1 and mic for EPOS / Sennheiser headsets (unofficial)\nExec={}\nIcon=epos-linux\nCategories=AudioVideo;Audio;Settings;\n",
+        link_path().display()
+    );
+    let path = home().join(".local/share/applications/epos-linux.desktop");
+    let _ = std::fs::create_dir_all(path.parent().unwrap());
+    if std::fs::read_to_string(&path).ok().as_deref() != Some(entry.as_str()) {
+        let _ = std::fs::write(&path, entry);
+    }
+}
+
+const UDEV_RULE_PATH: &str = "/etc/udev/rules.d/70-epos-linux.rules";
+const UDEV_RULE: &str = "# epos-linux: let the logged-in user open the EPOS / Sennheiser GSA 70 dongle and\n# GSP 670 headset control channel (hidraw).\nKERNEL==\"hidraw*\", ATTRS{idVendor}==\"1395\", ATTRS{idProduct}==\"0300|008a\", TAG+=\"uaccess\"\n";
+
+fn decky_plugins() -> PathBuf {
+    home().join("homebrew/plugins")
+}
+
+/// Where the bundled Decky overlay lives: inside the AppImage, next to an installed
+/// binary, or in a source checkout.
+fn overlay_source() -> Option<PathBuf> {
+    let mut c = Vec::new();
+    if let Some(d) = std::env::var_os("APPDIR") {
+        c.push(PathBuf::from(d).join("usr/share/epos-linux/decky"));
+    }
+    if let Ok(exe) = std::env::current_exe()
+        && let Some(bin) = exe.parent()
+    {
+        c.push(bin.join("../share/epos-linux/decky"));
+        c.push(bin.join("../../decky"));
+    }
+    c.into_iter().find(|p| p.join("plugin.json").is_file() && p.join("dist/index.js").is_file())
+}
+
+/// Admin part of setup, as one script: udev rule and/or Decky overlay.
+/// Uses sudo when there's a terminal (install.sh sets EPOS_USE_SUDO=1), else pkexec.
+fn system_setup(udev: bool, overlay: bool) -> Result<String, String> {
+    let mut script = String::from("set -e\n");
+    let mut done = Vec::new();
+    if udev {
+        let tmp = runtime_dir().join("epos-linux-udev.rules");
+        std::fs::write(&tmp, UDEV_RULE).map_err(|e| e.to_string())?;
+        script += &format!(
+            "install -m 644 '{}' {UDEV_RULE_PATH}\nrm -f /etc/udev/rules.d/70-gsp-control.rules\nudevadm control --reload\nudevadm trigger --subsystem-match=hidraw --action=change\n",
+            tmp.display()
+        );
+        done.push("headset access");
+    }
+    if overlay {
+        if !decky_plugins().is_dir() {
+            return Err("Decky Loader isn't installed (no ~/homebrew/plugins)".into());
+        }
+        let bundled = overlay_source().ok_or("the Decky overlay files aren't bundled with this build")?;
+        // Root can't read inside a running AppImage (its FUSE mount is user-only), so stage
+        // the files somewhere root can read first.
+        let src = runtime_dir().join("epos-linux-overlay");
+        let _ = std::fs::remove_dir_all(&src);
+        std::fs::create_dir_all(src.join("dist")).map_err(|e| e.to_string())?;
+        for f in ["plugin.json", "main.py", "package.json", "dist/index.js"] {
+            if bundled.join(f).is_file() {
+                std::fs::copy(bundled.join(f), src.join(f)).map_err(|e| format!("staging {f}: {e}"))?;
+            }
+        }
+        let dst = decky_plugins().join("epos-linux");
+        script += &format!(
+            "test -r '{s}/plugin.json' -a -r '{s}/dist/index.js'\nrm -rf '{d}' '{old}'\nmkdir -p '{d}/dist'\ninstall -m 644 '{s}/plugin.json' '{s}/main.py' '{d}/'\n[ -f '{s}/package.json' ] && install -m 644 '{s}/package.json' '{d}/'\ninstall -m 644 '{s}/dist/index.js' '{d}/dist/'\nsystemctl restart plugin_loader || true\n",
+            d = dst.display(),
+            old = decky_plugins().join("gsp-control").display(),
+            s = src.display()
+        );
+        done.push("Steam overlay");
+    }
+    if done.is_empty() {
+        return Ok(String::new());
+    }
+    let use_sudo = std::env::var_os("EPOS_USE_SUDO").is_some();
+    let status = if use_sudo {
+        Command::new("sudo").args(["sh", "-c", &script]).status()
+    } else {
+        Command::new("pkexec").args(["sh", "-c", &script]).status()
+    }
+    .map_err(|e| format!("couldn't ask for the admin password: {e}"))?;
+    if status.success() {
+        Ok(format!("Installed {}", done.join(" and ")))
+    } else if !use_sudo && std::env::var_os("GAMESCOPE_WAYLAND_DISPLAY").is_some() {
+        Err("Gaming Mode can't show a password prompt — run this once from Desktop Mode".into())
+    } else {
+        Err("admin step cancelled or failed".into())
+    }
+}
+
+pub fn setup_cli() {
+    println!("epos-linux setup");
+    ensure_link();
+    ensure_desktop_entry();
+    println!("  [ok] command link: {}", link_path().display());
+    println!("  [ok] desktop entry + icon");
+    let st: Shared = std::sync::Arc::default();
+    let mut p = Linux::new();
+    p.refresh(&st);
+    p.set_autostart(true, &st);
+    println!("  [ok] background agent");
+    let mut s = config::load();
+    s.autostart = true;
+    let _ = config::save(&s);
+    if st.lock().unwrap().game_sink {
+        match p.install_engine(&s, &st) {
+            Ok(()) => println!("  [ok] audio engine (EQ, virtual 7.1, mic chain)"),
+            Err(e) => println!("  [!!] audio engine: {e}"),
+        }
+    } else {
+        println!("  [--] audio engine: plug in the headset dongle, then press SET UP in the app");
+    }
+    let udev = !std::path::Path::new(UDEV_RULE_PATH).exists();
+    let overlay = decky_plugins().is_dir();
+    if !overlay {
+        println!("  [--] Steam overlay: Decky Loader not installed (optional)");
+    }
+    if udev || overlay {
+        println!("  [..] admin steps: {}", [udev.then_some("headset access"), overlay.then_some("Steam overlay")].into_iter().flatten().collect::<Vec<_>>().join(", "));
+        match system_setup(udev, overlay) {
+            Ok(m) => println!("  [ok] {m}"),
+            Err(e) => println!("  [!!] {e}"),
+        }
+    }
+    println!("Done. Open \"EPOS Linux\" from your app menu, or add {} to Steam as a non-Steam game.", link_path().display());
+}
+
 fn remove_legacy() {
     if home().join(LEGACY_FILES[2]).exists() {
         let _ = run("systemctl", &["--user", "disable", "--now", LEGACY_UNIT]);
@@ -208,7 +369,7 @@ impl Linux {
         Ok(())
     }
 
-    fn install_engine(&mut self, s: &Settings, st: &Shared) -> Result<(), String> {
+    pub fn install_engine(&mut self, s: &Settings, st: &Shared) -> Result<(), String> {
         self.refresh(st);
         if self.game_sink.is_none() {
             return Err("Plug in the GSA 70 dongle first".into());
@@ -241,36 +402,6 @@ impl Linux {
             let _ = run("pactl", &["set-default-source", MIC_NODE]);
         }
         Ok(())
-    }
-
-    fn sound_test(&self, surround: bool, st: &Shared) {
-        let target = if surround && self.surround_id.is_some() {
-            SURROUND_NODE.to_string()
-        } else if self.eq_id.is_some() {
-            EQ_NODE.to_string()
-        } else if let Some(g) = &self.game_sink {
-            g.clone()
-        } else {
-            toast(st, "Headset not found");
-            return;
-        };
-        let (ch, bytes) = if surround { sounds::surround_test() } else { sounds::stereo_test() };
-        let file = runtime_dir().join("epos-linux-test.wav");
-        if let Err(e) = std::fs::write(&file, bytes) {
-            toast(st, e.to_string());
-            return;
-        }
-        let mut c = Command::new("pw-play");
-        c.arg("--target").arg(&target);
-        if ch == 8 {
-            c.args(["--channels", "8", "--channel-map", sounds::SURROUND_MAP]);
-        }
-        match c.arg(&file).stdin(Stdio::null()).spawn() {
-            Ok(mut child) => {
-                std::thread::spawn(move || child.wait());
-            }
-            Err(e) => toast(st, format!("pw-play: {e}")),
-        }
     }
 
     fn stop_preview(&mut self) {
@@ -367,10 +498,14 @@ impl Linux {
         });
     }
 
-    fn set_autostart(&self, on: bool, st: &Shared) {
+    pub fn set_autostart(&self, on: bool, st: &Shared) {
         remove_legacy();
         if on {
-            let exe = std::env::current_exe().map(|p| p.display().to_string()).unwrap_or_else(|_| "epos-linux".into());
+            let exe = if link_path().exists() || std::env::var_os("APPIMAGE").is_some() {
+                link_path().display().to_string()
+            } else {
+                std::env::current_exe().map(|p| p.display().to_string()).unwrap_or_else(|_| "epos-linux".into())
+            };
             let unit = format!(
                 "[Unit]\nDescription=EPOS Linux agent (re-applies GSP 670 headset settings on reconnect)\nAfter=pipewire.service\n\n[Service]\nExecStart={exe} --agent\nRestart=on-failure\nRestartSec=5\n\n[Install]\nWantedBy=default.target\n"
             );
@@ -464,6 +599,9 @@ impl Platform for Linux {
         s.surround_running = self.surround_id.is_some();
         s.default_sink = run("pactl", &["get-default-sink"]).ok();
         s.agent_enabled = agent;
+        s.udev_ok = std::path::Path::new(UDEV_RULE_PATH).exists();
+        s.decky_present = decky_plugins().is_dir();
+        s.overlay_installed = decky_plugins().join("epos-linux/plugin.json").is_file();
     }
 
     fn exec(&mut self, cmd: Cmd, st: &Shared) {
@@ -513,10 +651,6 @@ impl Linux {
                 }
             }
             Cmd::VoiceBoost(db) => self.set_params(self.mic_ctl_id, &pwconf::boost_params(db), st),
-            Cmd::SoundTest(surround) => {
-                self.stop_preview();
-                self.sound_test(surround, st);
-            }
             Cmd::Preview(clip, surround) => {
                 self.stop_preview();
                 if let Some(c) = clip {
@@ -548,6 +682,15 @@ impl Linux {
                 None => toast(st, "Headset not found"),
             },
             Cmd::Autostart(on) => self.set_autostart(on, st),
+            Cmd::SystemSetup { udev, overlay } => {
+                busy(st, Some("Waiting for the admin password…"));
+                match system_setup(udev, overlay) {
+                    Ok(m) if !m.is_empty() => toast(st, m),
+                    Ok(_) => {}
+                    Err(e) => toast(st, e),
+                }
+                busy(st, None);
+            }
             Cmd::MicLive(on) => {
                 if let Some(mut c) = self.mic_live.take() {
                     let _ = c.kill();

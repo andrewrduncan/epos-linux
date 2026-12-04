@@ -9,14 +9,11 @@ pub const LABELS: [&str; BANDS] = ["32", "64", "125", "250", "500", "1k", "2k", 
 pub const MAX_DB: f32 = 12.0;
 /// Q of the peaking bands (≈1 octave wide, so neighbours blend smoothly).
 pub const PEAK_Q: f32 = 1.2;
-pub const SHELF_Q: f32 = 0.707;
 const RATE: f32 = 48000.0;
 
 #[derive(Clone, Copy)]
 pub enum Kind {
-    LowShelf,
     Peaking,
-    HighShelf,
 }
 
 /// All bands are peaking filters. (Shelves on the end bands only reach half their gain
@@ -25,11 +22,8 @@ pub fn kind(_band: usize) -> Kind {
     Kind::Peaking
 }
 
-pub fn q(band: usize) -> f32 {
-    match kind(band) {
-        Kind::Peaking => PEAK_Q,
-        _ => SHELF_Q,
-    }
+pub fn q(_band: usize) -> f32 {
+    PEAK_Q
 }
 
 pub fn builtin_presets() -> Vec<Preset> {
@@ -59,28 +53,6 @@ fn coeffs(k: Kind, f0: f32, q: f32, gain_db: f32) -> [f64; 6] {
             -2.0 * cs,
             1.0 - alpha / a,
         ],
-        Kind::LowShelf => {
-            let s = 2.0 * a.sqrt() * alpha;
-            [
-                a * ((a + 1.0) - (a - 1.0) * cs + s),
-                2.0 * a * ((a - 1.0) - (a + 1.0) * cs),
-                a * ((a + 1.0) - (a - 1.0) * cs - s),
-                (a + 1.0) + (a - 1.0) * cs + s,
-                -2.0 * ((a - 1.0) + (a + 1.0) * cs),
-                (a + 1.0) + (a - 1.0) * cs - s,
-            ]
-        }
-        Kind::HighShelf => {
-            let s = 2.0 * a.sqrt() * alpha;
-            [
-                a * ((a + 1.0) + (a - 1.0) * cs + s),
-                -2.0 * a * ((a - 1.0) + (a + 1.0) * cs),
-                a * ((a + 1.0) + (a - 1.0) * cs - s),
-                (a + 1.0) - (a - 1.0) * cs + s,
-                2.0 * ((a - 1.0) - (a + 1.0) * cs),
-                (a + 1.0) - (a - 1.0) * cs - s,
-            ]
-        }
     }
 }
 

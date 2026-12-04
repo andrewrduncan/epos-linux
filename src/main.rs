@@ -1,3 +1,4 @@
+#![cfg_attr(not(target_os = "linux"), allow(dead_code))]
 //! EPOS Linux: EQ, virtual 7.1, sidetone and noise reduction for the
 //! EPOS / Sennheiser GSP 670 + GSA 70 on Linux (UI also builds on macOS with a
 //! simulated headset).
@@ -6,6 +7,7 @@
 //!   epos-linux --fullscreen  open fullscreen (automatic under Steam Gaming Mode)
 //!   epos-linux --agent       background agent (re-applies headset settings on reconnect)
 //!   epos-linux --apply       push the saved settings once and exit
+//!   epos-linux --setup       install everything (link, menu entry, agent, engine, admin steps)
 //!   epos-linux --status      print what the backend sees
 //!   epos-linux --state       settings + status as JSON (for the Decky overlay)
 //!   epos-linux --set JSON    change settings live, e.g. '{"preset":"GAME"}' or '{"band":[7,3.5]}'
@@ -34,6 +36,12 @@ fn main() -> eframe::Result {
         backend::apply_once();
         return Ok(());
     }
+    if has("--setup") {
+        backend::setup_cli();
+        return Ok(());
+    }
+    #[cfg(target_os = "linux")]
+    backend::self_heal();
     if has("--state") {
         backend::cli_state();
         return Ok(());

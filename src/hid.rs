@@ -19,7 +19,10 @@ pub const PIDS: [&str; 2] = ["00000300", "0000008A"]; // GSA 70 dongle, GSP 670 
 pub const GET_FW_VERSION: u8 = 0x00;
 pub const GET_SERIAL_NO: u8 = 0x01;
 pub const GET_DEVICE_NAME: u8 = 0x02;
+// Accepted by the GSA 70 (firmware 3.14.2) but no audible effect; done in software instead.
+#[allow(dead_code)]
 pub const SET_SIDETONE: u8 = 0x11;
+#[allow(dead_code)]
 pub const SET_NOISE_REDUCTION: u8 = 0x12;
 pub const SET_AUTO_POWER_OFF: u8 = 0x1A;
 

@@ -1,0 +1,53 @@
+name: Release
+
+# Push a tag like v0.1.0 to build the AppImage + Decky overlay and publish a GitHub Release.
+# "Run workflow" (manual) builds the same files as a downloadable artifact without releasing.
+on:
+  push:
+    tags: ["v*"]
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+jobs:
+  build:
+    # Older base = the binary runs on any newer distro (glibc 2.35+): Bazzite, SteamOS, Fedora, Arch, Ubuntu 22.04+.
+    runs-on: ubuntu-22.04
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+      - run: sudo apt-get update && sudo apt-get install -y libudev-dev pkg-config
+      - run: cargo test --locked
+      - run: cargo build --release --locked
+
+      - uses: pnpm/action-setup@v4
+        with:
+          version: 12
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+      - name: Build Decky overlay
+        working-directory: decky
+        run: pnpm install --frozen-lockfile && pnpm build
+
+      - name: Package AppImage and overlay zip
+        run: packaging/build-appimage.sh
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: epos-linux
+          path: |
+            out/*.AppImage
+            out/*.zip
+            install.sh
+
+      - name: Publish release
+        if: startsWith(github.ref, 'refs/tags/v')
+        uses: softprops/action-gh-release@v2
+        with:
+          files: |
+            out/epos-linux-x86_64.AppImage
+            out/epos-linux-decky.zip
+            install.sh
+          generate_release_notes: true

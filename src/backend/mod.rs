@@ -24,10 +24,11 @@ pub enum Cmd {
     GameVolume(f32),
     /// Mic compressor make-up gain, dB.
     VoiceBoost(f32),
-    SoundTest(bool),
     /// Loop a preview clip through the current chain (None = stop).
     Preview(Option<crate::sounds::Clip>, bool),
     MicTest,
+    /// Admin steps (password prompt): udev rule for headset access, Decky overlay.
+    SystemSetup { udev: bool, overlay: bool },
     /// Hold the headset mic open (sidetone is only audible while something records).
     MicLive(bool),
     /// Rewrite the PipeWire config with the current values (no restart).
@@ -64,6 +65,11 @@ pub struct Status {
     pub mic_volume: Option<f32>,
     pub agent_enabled: bool,
     pub mic_live: bool,
+    /// udev rule present (headset control without root).
+    pub udev_ok: bool,
+    /// Decky Loader installed / our overlay installed in it.
+    pub decky_present: bool,
+    pub overlay_installed: bool,
     pub preview: Option<crate::sounds::Clip>,
     /// A long job in progress ("Recording… speak now").
     pub busy: Option<String>,
@@ -178,6 +184,23 @@ pub fn run_agent() {
     linux::agent();
     #[cfg(not(target_os = "linux"))]
     eprintln!("the agent only runs on Linux");
+}
+
+/// `epos-linux --setup`: everything a fresh install needs (used by install.sh).
+pub fn setup_cli() {
+    #[cfg(target_os = "linux")]
+    linux::setup_cli();
+    #[cfg(not(target_os = "linux"))]
+    eprintln!("setup only runs on Linux");
+}
+
+/// Every launch of an AppImage: keep ~/.local/bin/epos-linux and the menu entry pointing at it.
+#[cfg(target_os = "linux")]
+pub fn self_heal() {
+    if std::env::var_os("APPIMAGE").is_some() {
+        linux::ensure_link();
+        linux::ensure_desktop_entry();
+    }
 }
 
 pub fn print_status() {

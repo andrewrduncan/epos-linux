@@ -51,6 +51,8 @@ enum Focus {
     PowerOff,
     Agent,
     Engine,
+    Access,
+    Overlay,
     Profile,
 }
 
@@ -311,7 +313,7 @@ impl App {
                 v
             }
             Tab::Mic => vec![Focus::Volume, Focus::Sidetone, Focus::NoiseRed, Focus::MicVol, Focus::MicTest],
-            Tab::Settings => vec![Focus::Volume, Focus::Profile, Focus::PowerOff, Focus::Agent, Focus::Engine],
+            Tab::Settings => vec![Focus::Volume, Focus::Profile, Focus::Access, Focus::Overlay, Focus::PowerOff, Focus::Agent, Focus::Engine],
         }
     }
 
@@ -417,6 +419,8 @@ impl App {
             Focus::Agent => self.set_agent(!self.s.autostart),
             Focus::Engine => self.be.send(Cmd::InstallEngine(self.s.clone())),
             Focus::Profile => self.be.send(Cmd::FixProfile),
+            Focus::Access => self.be.send(Cmd::SystemSetup { udev: true, overlay: false }),
+            Focus::Overlay => self.be.send(Cmd::SystemSetup { udev: false, overlay: true }),
             Focus::Band(_) | Focus::PowerOff | Focus::Reverb | Focus::Sidetone | Focus::MicVol | Focus::PreviewPick => {}
         }
     }
@@ -869,7 +873,7 @@ impl App {
             let c2 = ctx.clone();
             ctx.send_viewport_cmd(ViewportCommand::Screenshot(egui::ScreenshotCallback::new(move |img| {
                 let rgba: Vec<u8> = img.pixels().iter().flat_map(|c| c.to_array()).collect();
-                let _ = std::fs::write(&out, crate::png::encode_rgba(img.size()[0] as u32, img.size()[1] as u32, &rgba));
+                let _ = std::fs::write(&out, crate::png::encode_rgba(img.resolution()[0] as u32, img.resolution()[1] as u32, &rgba));
                 c2.send_viewport_cmd(ViewportCommand::Close);
             })));
         }
@@ -1192,6 +1196,35 @@ impl App {
         if !ok && button(ui, "fix", fix, Btn::Text("SET GAME + MIC"), self.focused(Focus::Profile), sc) {
             self.focus = Focus::Profile;
             self.be.send(Cmd::FixProfile);
+        }
+
+        // Install steps that need the admin password once (not shown in the simulated build).
+        let busy = self.st.busy.is_some();
+        let rows: [(&str, Focus, bool, &str, &str, bool); 2] = [
+            ("HEADSET ACCESS", Focus::Access, self.st.udev_ok, "ENABLED", "ENABLE", true),
+            (
+                "STEAM OVERLAY",
+                Focus::Overlay,
+                self.st.overlay_installed,
+                "INSTALLED (DECKY)",
+                if self.st.decky_present { "INSTALL" } else { "NEEDS DECKY LOADER" },
+                self.st.decky_present,
+            ),
+        ];
+        for (i, (label, f, ok, ok_text, btn_text, can)) in rows.into_iter().enumerate() {
+            let y = top + 330.0 * sc + i as f32 * 64.0 * sc;
+            text(p, pos2(l, y), label, 13.0 * sc, DIM, Align2::LEFT_CENTER);
+            if ok || !can {
+                text(p, pos2(l + 140.0 * sc, y), if ok { ok_text } else { btn_text }, 15.0 * sc, if ok { TEXT } else { DIM }, Align2::LEFT_CENTER);
+            } else {
+                let r = Rect::from_min_size(pos2(l + 140.0 * sc, y - 19.0 * sc), vec2(150.0 * sc, 38.0 * sc));
+                self.reg(p, f, r, sc);
+                if button(ui, label, r, Btn::Text(if busy { "WORKING…" } else { btn_text }), self.focused(f), sc) && !busy {
+                    self.focus = f;
+                    let (udev, overlay) = (f == Focus::Access, f == Focus::Overlay);
+                    self.be.send(Cmd::SystemSetup { udev, overlay });
+                }
+            }
         }
 
         label_pair(p, pos2(r, top), "SYSTEM", "HEADSET + AUDIO ENGINE", sc);

@@ -6,6 +6,36 @@ plus a Steam **Quick Access (Decky) overlay** so you can tune sound mid-game.
 
 Not affiliated with or endorsed by EPOS or Sennheiser; product names identify compatible hardware.
 
+## Who this is for
+
+EPOS wound down its gaming division in 2023, so the GSP 670 and its siblings are no longer
+being developed and the EPOS Gaming Suite has never had a Linux version. This project exists
+to keep **existing owners'** headsets fully usable on Linux, Steam Deck-style handhelds and
+Bazzite / SteamOS gaming PCs.
+
+**Supported today:** GSP 670 headset with the **GSA 70** wireless dongle (USB `1395:0300`,
+firmware 3.14.2). Other models are not tested yet.
+
+**Have a different EPOS / Sennheiser headset?** Open an issue with the model, its dongle, and the
+output of `lsusb` and `pactl list cards short`. We're happy to look into adding it — most of the
+app (EQ, virtual 7.1, mic processing, overlay) works with any PipeWire device, so new models are
+usually a small profile plus any model-specific controls.
+
+## Install
+
+```
+curl -fsSL https://raw.githubusercontent.com/andrewrduncan/epos-linux/main/install.sh | bash
+```
+
+This downloads the latest **AppImage** from Releases to `~/Applications`, then sets up the menu
+entry, background agent, audio engine and — after one password prompt — headset access and the
+Steam **Decky overlay** (if Decky Loader is installed). To add it to Steam Gaming Mode, add
+`~/.local/bin/epos-linux` as a non-Steam game.
+
+Prefer to do it by hand? Download `epos-linux-x86_64.AppImage` from Releases (or use Gear Lever),
+run it, and use the **Settings** tab to enable headset access and install the overlay. The admin
+steps need Desktop Mode (Gaming Mode can't show a password prompt).
+
 ## Features
 
 - **10-band EQ** with presets and your own saved presets. Gain-corrected: the sound and the
@@ -44,9 +74,13 @@ plays as true 7.1. Nothing is bundled.
 ## Build
 
 ```
-cargo build --release            # app; on Linux needs libudev headers (distrobox on immutable distros)
-cd decky && pnpm install && pnpm build   # Decky overlay
+cargo build --release                      # app; on Linux needs libudev headers (use distrobox on immutable distros)
+cd decky && pnpm install && pnpm build     # Decky overlay
+packaging/build-appimage.sh                # AppImage + overlay zip into out/
 ```
+
+Releases are built by GitHub Actions: pushing a `v*` tag builds the AppImage on Ubuntu 22.04
+(runs on any newer distro) and publishes it with the overlay zip and `install.sh`.
 
 The UI also builds on macOS with a simulated headset for development.
 

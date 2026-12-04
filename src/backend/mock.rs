@@ -32,6 +32,9 @@ impl Platform for Mock {
         s.game_volume = Some(self.game_volume);
         s.mic_volume = Some(self.mic_volume);
         s.agent_enabled = self.agent;
+        s.udev_ok = true;
+        s.decky_present = true;
+        s.overlay_installed = true;
     }
 
     fn exec(&mut self, cmd: Cmd, st: &Shared) {
@@ -42,7 +45,6 @@ impl Platform for Mock {
             Cmd::NoiseReduction(on) => toast(st, format!("Noise reduction {}", if on { "on" } else { "off" })),
             Cmd::AutoPowerOff(m) => toast(st, if m == 0 { "Auto power-off: never".into() } else { format!("Auto power-off: {m} min") }),
             Cmd::Surround(on) => toast(st, if on { "Virtual 7.1 on" } else { "Stereo (2.0)" }),
-            Cmd::SoundTest(on) => toast(st, if on { "(simulated) 7.1 walk-around test" } else { "(simulated) left, right, both" }),
             Cmd::MicTest => {
                 busy(st, Some("Recording… speak now"));
                 std::thread::sleep(std::time::Duration::from_secs(3));
@@ -60,6 +62,7 @@ impl Platform for Mock {
             Cmd::FixProfile => toast(st, "Headset set to Game + mic"),
             Cmd::Autostart(on) => self.agent = on,
             Cmd::MicLive(on) => st.lock().unwrap().mic_live = on,
+            Cmd::SystemSetup { .. } => toast(st, "(simulated) system setup done"),
             Cmd::Preview(c, _) => st.lock().unwrap().preview = c,
             Cmd::Eq(_) | Cmd::Reverb(_) | Cmd::Persist(_) | Cmd::ApplyAll(_) => {}
         }

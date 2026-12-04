@@ -30,8 +30,6 @@ pub struct Paths<'a> {
 
 fn label(band: usize) -> &'static str {
     match dsp::kind(band) {
-        dsp::Kind::LowShelf => "bq_lowshelf",
-        dsp::Kind::HighShelf => "bq_highshelf",
         dsp::Kind::Peaking => "bq_peaking",
     }
 }

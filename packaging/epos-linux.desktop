@@ -1,0 +1,7 @@
+[Desktop Entry]
+Type=Application
+Name=EPOS Linux
+Comment=EQ, virtual 7.1 and mic for the EPOS / Sennheiser GSP 670 (unofficial)
+Exec=epos-linux
+Icon=epos-linux
+Categories=AudioVideo;Audio;Settings;

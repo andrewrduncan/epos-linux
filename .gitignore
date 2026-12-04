@@ -1,5 +1,6 @@
 /target
 /build-previews/
+/out/
 /decky/node_modules/
 /decky/dist/
 *.flac
