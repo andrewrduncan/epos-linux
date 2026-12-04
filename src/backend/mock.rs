@@ -22,7 +22,7 @@ impl Platform for Mock {
         s.hid = Hid::Ready;
         s.device_name = Some("EPOS GSA 70".into());
         s.firmware = Some("3.14.2".into());
-        s.serial = Some("A002731213800398".into());
+        s.serial = Some("A0000000000000000".into());
         s.game_sink = true;
         s.profile = Some("output:stereo-game+input:mono-chat".into());
         s.profile_ok = true;
@@ -33,6 +33,7 @@ impl Platform for Mock {
         s.mic_volume = Some(self.mic_volume);
         s.agent_enabled = self.agent;
         s.udev_ok = true;
+        s.engine_system = true;
         s.decky_present = true;
         s.overlay_installed = true;
     }

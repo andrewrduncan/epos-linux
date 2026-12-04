@@ -889,7 +889,7 @@ impl App {
         let dev_x = wm.right() + 60.0 * sc;
         text(p, pos2(dev_x, y - 8.0 * sc), "EPOS GSP 670", 15.0 * sc, TEXT, Align2::LEFT_CENTER);
         let (dot, status) = match (self.st.hid, self.st.game_sink) {
-            (_, _) if self.st.mock => (ACCENT, "SIMULATED HEADSET (DEV BUILD)".to_string()),
+            (_, _) if self.st.mock && std::env::var_os("GSP_DEMO").is_none() => (ACCENT, "SIMULATED HEADSET (DEV BUILD)".to_string()),
             (Hid::Ready, true) => (ACCENT, format!("CONNECTED · {}", self.st.device_name.as_deref().unwrap_or("GSA 70"))),
             (Hid::NoPermission, true) => (Color32::from_rgb(0xe0, 0xb0, 0x50), "AUDIO OK · NO CONTROL ACCESS (UDEV RULE)".into()),
             (_, true) => (ACCENT, "AUDIO CONNECTED".into()),
@@ -1241,7 +1241,7 @@ impl App {
         }
 
         text(p, pos2(r, top + 160.0 * sc), "BACKGROUND AGENT", 13.0 * sc, DIM, Align2::LEFT_CENTER);
-        text(p, pos2(r, top + 180.0 * sc), "re-applies sidetone / noise reduction when the headset reconnects", 11.0 * sc, FAINT, Align2::LEFT_CENTER);
+        text(p, pos2(r, top + 180.0 * sc), "restores audio after resets and re-applies headset settings on reconnect", 11.0 * sc, FAINT, Align2::LEFT_CENTER);
         let tr = Rect::from_min_size(pos2(r + 320.0 * sc, top + 146.0 * sc), vec2(56.0 * sc, 30.0 * sc));
         self.reg(p, Focus::Agent, tr, sc);
         if toggle(ui, "agent", tr, self.st.agent_enabled, self.focused(Focus::Agent), sc) {

@@ -1,7 +1,8 @@
 import {
   ButtonItem,
-  DropdownItem,
+  DialogButton,
   Field,
+  Focusable,
   PanelSection,
   PanelSectionRow,
   SliderField,
@@ -91,7 +92,6 @@ function Content() {
 
   const s = st.settings;
   const local = (patch: Partial<Settings>) => setSt({ ...st, settings: { ...s, ...patch } });
-  const presets = st.presets.includes(s.preset) ? st.presets : [s.preset, ...st.presets];
 
   return (
     <>
@@ -109,16 +109,31 @@ function Content() {
       </PanelSection>
 
       <PanelSection title="Sound">
+        {/* Preset buttons, not a dropdown: a dropdown opens a popup menu that can keep the
+            game's input focus after it closes. */}
         <PanelSectionRow>
-          <DropdownItem
-            label="EQ preset"
-            rgOptions={presets.map((p) => ({ data: p, label: p }))}
-            selectedOption={s.preset}
-            onChange={(o) => {
-              local({ preset: o.data });
-              send({ preset: o.data });
-            }}
-          />
+          <Field label="EQ preset" description={s.preset === "CUSTOM" ? "Custom (edited)" : s.preset} />
+        </PanelSectionRow>
+        <PanelSectionRow>
+          <Focusable style={{ display: "grid", gridTemplateColumns: "1fr 1fr", gap: "6px" }} flow-children="row">
+            {st.presets.map((p) => (
+              <DialogButton
+                key={p}
+                style={{
+                  minWidth: 0,
+                  padding: "6px 4px",
+                  fontSize: "12px",
+                  ...(p === s.preset ? { background: "#4fd1c1", color: "#0e1a1c" } : {}),
+                }}
+                onClick={() => {
+                  local({ preset: p });
+                  send({ preset: p });
+                }}
+              >
+                {p}
+              </DialogButton>
+            ))}
+          </Focusable>
         </PanelSectionRow>
         <PanelSectionRow>
           <ToggleField

@@ -58,6 +58,9 @@ impl Clip {
 
     /// TEST always; MUSIC / GAME / VOICE only when the user has dropped in a file for them.
     pub fn available() -> Vec<Clip> {
+        if std::env::var_os("GSP_DEMO").is_some() {
+            return Clip::ALL.to_vec(); // README screenshots
+        }
         Clip::ALL.into_iter().filter(|c| *c == Clip::Noise || c.user_file().is_some()).collect()
     }
 }
