@@ -16,7 +16,7 @@ use std::fmt::Write;
 
 pub const EQ_NODE: &str = "epos_linux.eq";
 pub const SURROUND_NODE: &str = "epos_linux.surround";
-pub const EQ_DESC: &str = "EPOS GSA 70 (EQ)";
+pub const EQ_DESC: &str = "GSP 670 Stereo";
 pub const SURROUND_DESC: &str = "GSP 670 Virtual 7.1";
 pub const MIC_NODE: &str = "epos_linux.mic";
 pub const MIC_DESC: &str = "GSP 670 Mic";
@@ -117,7 +117,7 @@ pub fn generate(game_sink: &str, mic: Option<&str>, s: &Settings, p: &Paths) -> 
     );
     let _ = writeln!(
         o,
-        "      capture.props = {{\n        node.name = \"{EQ_NODE}\"\n        media.class = Audio/Sink\n        audio.channels = 2\n        audio.position = [ FL FR ]\n        filter.smart = true\n        filter.smart.name = \"{EQ_NODE}\"\n        filter.smart.target = {{ node.name = \"{game_sink}\" }}\n      }}"
+        "      capture.props = {{\n        node.name = \"{EQ_NODE}\"\n        node.description = \"{EQ_DESC}\"\n        node.nick = \"{EQ_DESC}\"\n        device.description = \"{EQ_DESC}\"\n        media.class = Audio/Sink\n        audio.channels = 2\n        audio.position = [ FL FR ]\n        filter.smart = true\n        filter.smart.name = \"{EQ_NODE}\"\n        filter.smart.target = {{ node.name = \"{game_sink}\" }}\n      }}"
     );
     let _ = writeln!(
         o,
@@ -190,7 +190,7 @@ pub fn generate(game_sink: &str, mic: Option<&str>, s: &Settings, p: &Paths) -> 
     o.push_str("        outputs = [ \"outL:Out\" \"outR:Out\" ]\n      }\n");
     let _ = writeln!(
         o,
-        "      capture.props = {{\n        node.name = \"{SURROUND_NODE}\"\n        media.class = Audio/Sink\n        audio.channels = 8\n        audio.position = [ FL FR FC LFE RL RR SL SR ]\n      }}"
+        "      capture.props = {{\n        node.name = \"{SURROUND_NODE}\"\n        node.description = \"{SURROUND_DESC}\"\n        node.nick = \"{SURROUND_DESC}\"\n        device.description = \"{SURROUND_DESC}\"\n        media.class = Audio/Sink\n        audio.channels = 8\n        audio.position = [ FL FR FC LFE RL RR SL SR ]\n      }}"
     );
     let _ = writeln!(
         o,
@@ -243,6 +243,9 @@ fn mic_chain(o: &mut String, mic: &str, game_sink: &str, s: &Settings) {
       }}
       playback.props = {{
         node.name = "{MIC_NODE}"
+        node.description = "{MIC_DESC}"
+        node.nick = "{MIC_DESC}"
+        device.description = "{MIC_DESC}"
         media.class = Audio/Source
         audio.channels = 1
         audio.position = [ MONO ]
@@ -349,6 +352,9 @@ mod tests {
         assert!(!c.contains("target.object = \"epos_linux.eq\""));
         assert_eq!(c.matches("label = convolver").count(), 18);
         assert!(WIREPLUMBER_NOSUSPEND.contains("priority.driver = 3000"));
+        assert!(c.contains("device.description = \"GSP 670 Stereo\""));
+        assert!(c.contains("device.description = \"GSP 670 Virtual 7.1\""));
+        assert!(c.contains("device.description = \"GSP 670 Mic\""));
         assert!(c.contains("input = \"mixL:In 8\""));
         assert!(c.contains("input = \"mixR:In 8\""));
         assert!(c.contains("label = noise_suppressor_mono"));

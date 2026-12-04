@@ -896,6 +896,16 @@ fn apply_headset(dev: &mut hid::Device, s: &Settings) {
 }
 
 /// Watches for the engine's config vanishing (Steam "Reset Audio") and rebuilds it.
+/// Keep the app's 2.0 / 7.1 MODE in step with what was picked in Steam's audio menu.
+fn set_mode(surround: bool) {
+    let mut s = config::load();
+    if s.surround != surround {
+        s.surround = surround;
+        let _ = config::save(&s);
+        eprintln!("MODE -> {}", if surround { "7.1" } else { "2.0" });
+    }
+}
+
 /// The output an app (e.g. Steam's audio menu) last asked to be the default.
 fn configured_default_sink() -> Option<String> {
     let out = run("pw-metadata", &["-n", "default", "0", "default.configured.audio.sink"]).ok()?;
@@ -916,14 +926,20 @@ fn engine_watchdog() {
         tick += 1;
         // Picking the EQ filter in Steam's menu: a smart filter can't be the default output,
         // so WirePlumber would ignore it. Translate it to the headset (the EQ sits in front).
-        if configured_default_sink().as_deref() == Some(EQ_NODE) {
+        // Steam's audio menu is the switch: "GSP 670 Stereo" = 2.0, "GSP 670 Virtual 7.1" = 7.1.
+        let configured = configured_default_sink();
+        if configured.as_deref() == Some(EQ_NODE) {
+            // A smart filter can't be the default output; use the headset (the EQ sits in front).
             p.refresh(&st);
-            // Follow the app's MODE: 7.1 -> the surround output, 2.0 -> the headset itself.
-            let target = if config::load().surround && p.surround_id.is_some() { Some(SURROUND_NODE.to_string()) } else { p.game_sink.clone() };
-            if let Some(t) = target {
-                p.route_to(&t, &st);
-                eprintln!("default output set to the EQ filter -> using {t} (EQ applies)");
+            if let Some(g) = p.game_sink.clone() {
+                p.route_to(&g, &st);
+                eprintln!("'GSP 670 Stereo' picked -> headset output (EQ applies)");
             }
+            set_mode(false);
+        } else if configured.as_deref() == Some(SURROUND_NODE) {
+            set_mode(true);
+        } else if configured.as_deref().is_some_and(|c| c.contains("GSA_70") && c.ends_with("stereo-game")) {
+            set_mode(false);
         }
         if tick % 3 != 0 {
             continue;
