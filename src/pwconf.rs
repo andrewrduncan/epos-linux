@@ -331,6 +331,10 @@ monitor.alsa.rules = [
     actions = {
       update-props = {
         priority.driver = 3000
+        # Driving the graph with the default USB buffers (256-frame period, 256 headroom) the
+        # dongle underruns continuously ("snd_pcm_avail after recover: Broken pipe"): silence.
+        api.alsa.period-size = 1024
+        api.alsa.headroom = 1024
       }
     }
   }
@@ -352,6 +356,7 @@ mod tests {
         assert!(!c.contains("target.object = \"epos_linux.eq\""));
         assert_eq!(c.matches("label = convolver").count(), 18);
         assert!(WIREPLUMBER_NOSUSPEND.contains("priority.driver = 3000"));
+        assert!(WIREPLUMBER_NOSUSPEND.contains("api.alsa.period-size = 1024"));
         assert!(c.contains("device.description = \"GSP 670 Stereo\""));
         assert!(c.contains("device.description = \"GSP 670 Virtual 7.1\""));
         assert!(c.contains("device.description = \"GSP 670 Mic\""));
