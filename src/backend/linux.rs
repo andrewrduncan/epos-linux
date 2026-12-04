@@ -208,6 +208,20 @@ fn pw_conf_path() -> PathBuf {
 fn wp_conf_path() -> PathBuf {
     home().join(".config/wireplumber/wireplumber.conf.d/52-epos-linux-nosuspend.conf")
 }
+fn wp_profile_path() -> PathBuf {
+    home().join(".config/wireplumber/wireplumber.conf.d/51-epos-linux-profile.conf")
+}
+/// Written after a successful engine install; the agent restores the engine if its config
+/// disappears while this exists (Steam's "Reset Audio" deletes ~/.config/pipewire and
+/// ~/.config/wireplumber).
+fn engine_marker() -> PathBuf {
+    data_dir().join("engine-installed")
+}
+
+/// True when the engine was installed but its PipeWire/WirePlumber files are gone.
+fn engine_config_missing() -> bool {
+    engine_marker().exists() && [pw_conf_path(), wp_conf_path(), wp_profile_path()].iter().any(|p| !p.exists())
+}
 fn unit_path() -> PathBuf {
     home().join(".config/systemd/user").join(AGENT_UNIT)
 }
@@ -392,10 +406,17 @@ impl Linux {
         self.write_conf(s)?;
         let after = std::fs::read_to_string(pw_conf_path()).ok();
         let shape_changed = before.as_deref().map(strip) != after.as_deref().map(strip);
-        let wp = wp_conf_path();
-        let wp_changed = std::fs::read_to_string(&wp).ok().as_deref() != Some(pwconf::WIREPLUMBER_NOSUSPEND);
-        std::fs::create_dir_all(wp.parent().unwrap()).map_err(|e| e.to_string())?;
-        std::fs::write(&wp, pwconf::WIREPLUMBER_NOSUSPEND).map_err(|e| e.to_string())?;
+        let mut wp_changed = false;
+        for (path, text) in [(wp_conf_path(), pwconf::WIREPLUMBER_NOSUSPEND), (wp_profile_path(), pwconf::WIREPLUMBER_PROFILE)] {
+            if std::fs::read_to_string(&path).ok().as_deref() != Some(text) {
+                wp_changed = true;
+                std::fs::create_dir_all(path.parent().unwrap()).map_err(|e| e.to_string())?;
+                std::fs::write(&path, text).map_err(|e| e.to_string())?;
+            }
+        }
+        // The hand-made profile rule from early versions is superseded by 51-epos-linux-profile.
+        let _ = std::fs::remove_file(home().join(".config/wireplumber/wireplumber.conf.d/51-epos-gsa70.conf"));
+        let _ = std::fs::write(engine_marker(), "");
         if !shape_changed && !wp_changed && self.eq_id.is_some() && self.surround_id.is_some() {
             self.exec_inner(Cmd::ApplyAll(s.clone()), st);
             return Ok(());
@@ -412,6 +433,10 @@ impl Linux {
             if Instant::now() > end {
                 return Err("PipeWire restarted but the GSP sinks didn't appear — check `journalctl --user -u pipewire`".into());
             }
+        }
+        if let Some(c) = self.card.clone() {
+            let _ = run("pactl", &["set-card-profile", &c, GOOD_PROFILE]);
+            self.refresh(st);
         }
         let target = if s.surround { SURROUND_NODE.to_string() } else { self.game_sink.clone().unwrap_or_default() };
         self.route_to(&target, st);
@@ -751,8 +776,31 @@ fn apply_headset(dev: &mut hid::Device, s: &Settings) {
     }
 }
 
+/// Watches for the engine's config vanishing (Steam "Reset Audio") and rebuilds it.
+fn engine_watchdog() {
+    loop {
+        std::thread::sleep(Duration::from_secs(5));
+        if !engine_config_missing() {
+            continue;
+        }
+        eprintln!("audio config missing (Steam Reset Audio?) — restoring in a few seconds");
+        std::thread::sleep(Duration::from_secs(4)); // let the reset finish restarting audio
+        if !engine_config_missing() {
+            continue;
+        }
+        let st: Shared = std::sync::Arc::default();
+        let mut p = Linux::new();
+        p.refresh(&st);
+        match p.install_engine(&config::load(), &st) {
+            Ok(()) => eprintln!("audio engine restored"),
+            Err(e) => eprintln!("restoring the audio engine failed: {e}"),
+        }
+    }
+}
+
 pub fn agent() {
     eprintln!("epos-linux agent started");
+    std::thread::spawn(engine_watchdog);
     loop {
         let Some(path) = hid::find() else {
             std::thread::sleep(Duration::from_secs(3));
