@@ -14,7 +14,10 @@ use crate::config::{BANDS, Settings};
 use crate::dsp;
 use std::fmt::Write;
 
-pub const EQ_NODE: &str = "epos_linux.eq";
+/// Shown by Steam's audio menu as-is (it ignores descriptions for these outputs).
+pub const EQ_NODE: &str = "epos_linux.stereo";
+/// Name before v0.1: Steam may still have it saved as the chosen output.
+pub const LEGACY_EQ_NODE: &str = "epos_linux.eq";
 pub const SURROUND_NODE: &str = "epos_linux.surround";
 pub const EQ_DESC: &str = "GSP 670 Stereo";
 pub const SURROUND_DESC: &str = "GSP 670 Virtual 7.1";

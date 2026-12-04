@@ -3,7 +3,7 @@
 use super::{Cmd, Hid, Platform, Shared, busy, toast};
 use crate::config::{self, Settings};
 use crate::hid;
-use crate::pwconf::{self, EQ_NODE, MIC_NODE, SIDETONE_NODE, SURROUND_NODE};
+use crate::pwconf::{self, EQ_NODE, LEGACY_EQ_NODE, MIC_NODE, SIDETONE_NODE, SURROUND_NODE};
 use crate::sounds;
 use serde_json::Value;
 use std::path::PathBuf;
@@ -942,7 +942,7 @@ fn engine_watchdog() {
         // so WirePlumber would ignore it. Translate it to the headset (the EQ sits in front).
         // Steam's audio menu is the switch: "GSP 670 Stereo" = 2.0, "GSP 670 Virtual 7.1" = 7.1.
         let configured = configured_default_sink();
-        if configured.as_deref() == Some(EQ_NODE) {
+        if configured.as_deref() == Some(EQ_NODE) || configured.as_deref() == Some(LEGACY_EQ_NODE) {
             // A smart filter can't be the default output; use the headset (the EQ sits in front).
             p.refresh(&st);
             if let Some(g) = p.game_sink.clone() {
