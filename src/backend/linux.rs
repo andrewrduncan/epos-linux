@@ -130,6 +130,13 @@ fn system_setup(udev: bool, overlay: bool, engine: Option<&std::path::Path>) -> 
             }
         }
         let dst = decky_plugins().join("epos-linux");
+        // Reinstalling restarts Decky, and Decky restarts Steam's UI: skip it when nothing changed.
+        let same = ["plugin.json", "main.py", "package.json", "dist/index.js"]
+            .iter()
+            .all(|f| std::fs::read(src.join(f)).ok() == std::fs::read(dst.join(f)).ok());
+        if same {
+            let _ = std::fs::remove_dir_all(&src);
+        } else {
         script += &format!(
             "test -r '{s}/plugin.json' -a -r '{s}/dist/index.js'\nrm -rf '{d}' '{old}'\nmkdir -p '{d}/dist'\ninstall -m 644 '{s}/plugin.json' '{s}/main.py' '{d}/'\n[ -f '{s}/package.json' ] && install -m 644 '{s}/package.json' '{d}/'\ninstall -m 644 '{s}/dist/index.js' '{d}/dist/'\nsystemctl restart plugin_loader || true\n",
             d = dst.display(),
@@ -137,6 +144,7 @@ fn system_setup(udev: bool, overlay: bool, engine: Option<&std::path::Path>) -> 
             s = src.display()
         );
         done.push("Steam overlay");
+        }
     }
     if done.is_empty() {
         return Ok(String::new());
@@ -497,6 +505,12 @@ impl Linux {
             let _ = std::fs::remove_file(p);
         }
         let _ = std::fs::write(engine_marker(), "system");
+        // EPOS_NO_RESTART=1: install now, take effect at the next audio start (reboot, Steam
+        // Reset Audio) — e.g. while a game is running.
+        let defer = std::env::var_os("EPOS_NO_RESTART").is_some();
+        if defer && (!unchanged || had_user_copy) {
+            return Ok(format!("{msg} (takes effect after the next reboot or audio restart)"));
+        }
         if !unchanged || had_user_copy || self.eq_id.is_none() {
             busy(st, Some("Restarting PipeWire (audio drops for a second)…"));
             run("systemctl", &["--user", "restart", "pipewire.service", "pipewire-pulse.service", "wireplumber.service"])?;
